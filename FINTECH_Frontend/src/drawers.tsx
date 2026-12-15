@@ -2,13 +2,13 @@ import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { formatDate, formatWhen, inr } from './format.ts'
 import { names } from './names.ts'
-import { allows } from './access.ts'
+import { allows, deskKind } from './access.ts'
 import { leadScore, nextClaimStatuses, scoreReasons } from './rules.ts'
 import { useCrm } from './store.tsx'
 import { ACTIVITY_KINDS } from './types.ts'
 import type { ActivityKind, ClaimStatus, Customer } from './types.ts'
 import { Badge, Field, LEAD_PROGRESS, LinePill, Overlay, TaskProgress, WhatsApp } from './ui.tsx'
-import { kycLink, openWhatsApp, whatsappKyc } from './whatsapp.ts'
+import { kycLink, openWhatsApp, whatsappKyc, whatsappKycDecision } from './whatsapp.ts'
 
 export function Drawers() {
   const crm = useCrm()
@@ -16,6 +16,7 @@ export function Drawers() {
   if (crm.focus.type === 'lead') return <LeadDrawer id={crm.focus.id} />
   if (crm.focus.type === 'customer') return <CustomerDrawer id={crm.focus.id} />
   if (crm.focus.type === 'policy') return <PolicyDrawer id={crm.focus.id} />
+  if (deskKind(crm.user) === 'claims' && crm.view === 'claims') return null
   return <ClaimDrawer id={crm.focus.id} />
 }
 
@@ -189,11 +190,12 @@ function CustomerDrawer({ id }: { id: string }) {
   const customer = crm.book.customers.find((item) => item.id === id)
   const who = names(crm.data)
   const [pan, setPan] = useState('')
+  const [kycReason, setKycReason] = useState('')
   const [depName, setDepName] = useState('')
   const [depRelation, setDepRelation] = useState('')
   if (!customer) return null
   const canEdit = allows(crm.user, 'customers.edit')
-  const canVerify = allows(crm.user, 'kyc.verify')
+  const canVerify = allows(crm.user, 'kyc.verify') || allows(crm.user, 'claims.review')
   const canQuote = allows(crm.user, 'quotes.manage')
   const policies = crm.book.policies.filter((policy) => policy.customerId === customer.id)
   const payments = crm.book.payments.filter((payment) => payment.customerId === customer.id)
@@ -308,23 +310,56 @@ function CustomerDrawer({ id }: { id: string }) {
               </button>
             </form>
           ) : null}
+          {customer.kycReason && customer.kyc !== 'Verified' ? <p>{customer.kycReason}</p> : null}
           {canVerify || canQuote ? (
-            <div className="actions-cell">
+            <div className="stack">
               {canVerify ? (
-                <button type="button" className="btn primary tiny" onClick={() => crm.verifyKyc(customer.id)}>
-                  Verify KYC
-                </button>
+                <Field label="Reason if not approved">
+                  <input value={kycReason} onChange={(event) => setKycReason(event.target.value)} />
+                </Field>
               ) : null}
-              {canVerify ? (
-                <button type="button" className="btn danger tiny" onClick={() => crm.rejectKyc(customer.id)}>
-                  Reject
-                </button>
-              ) : null}
-              {canQuote ? (
-                <button type="button" className="btn ghost tiny" onClick={() => crm.openModal({ type: 'quote', customerId: customer.id })}>
-                  New quotation
-                </button>
-              ) : null}
+              <div className="actions-cell">
+                {canVerify ? (
+                  <button type="button" className="btn primary tiny" onClick={() => crm.decideKyc({ type: 'customer', id: customer.id }, 'Verified', '')}>
+                    Approve
+                  </button>
+                ) : null}
+                {canVerify ? (
+                  <button
+                    type="button"
+                    className="btn danger tiny"
+                    onClick={() => {
+                      const reason = kycReason.trim()
+                      if (reason.length < 3) return
+                      crm.decideKyc({ type: 'customer', id: customer.id }, 'Rejected', reason)
+                      const url = whatsappKycDecision(customer.phone, customer.name, kycLink('customer', customer.id), 'Rejected', reason)
+                      if (url) openWhatsApp(url)
+                    }}
+                  >
+                    Reject
+                  </button>
+                ) : null}
+                {canVerify ? (
+                  <button
+                    type="button"
+                    className="btn tiny"
+                    onClick={() => {
+                      const reason = kycReason.trim()
+                      if (reason.length < 3) return
+                      crm.decideKyc({ type: 'customer', id: customer.id }, 'On hold', reason)
+                      const url = whatsappKycDecision(customer.phone, customer.name, kycLink('customer', customer.id), 'On hold', reason)
+                      if (url) openWhatsApp(url)
+                    }}
+                  >
+                    Put on hold
+                  </button>
+                ) : null}
+                {canQuote ? (
+                  <button type="button" className="btn ghost tiny" onClick={() => crm.openModal({ type: 'quote', customerId: customer.id })}>
+                    New quotation
+                  </button>
+                ) : null}
+              </div>
             </div>
           ) : null}
         </section>
@@ -420,6 +455,9 @@ function PolicyDrawer({ id }: { id: string }) {
   const policy = crm.book.policies.find((item) => item.id === id)
   const who = names(crm.data)
   const [note, setNote] = useState('')
+  const [nomineeName, setNomineeName] = useState('')
+  const [nomineeRelation, setNomineeRelation] = useState('')
+  const [nomineeShare, setNomineeShare] = useState('100')
   const [confirmCancel, setConfirmCancel] = useState(false)
   if (!policy) return null
   const canEndorse = allows(crm.user, 'policies.endorse')
@@ -469,6 +507,44 @@ function PolicyDrawer({ id }: { id: string }) {
         </dl>
         <p>{policy.cover}</p>
         {policy.status === 'Issued' ? <p className="quiet">Bound, and not in force until the start date.</p> : null}
+        <section>
+          <h3>Nominee</h3>
+          {policy.nominee ? (
+            <p>
+              {policy.nominee.name} · {policy.nominee.relation} · {policy.nominee.share}%
+            </p>
+          ) : (
+            <p className="quiet">No nominee on this policy.</p>
+          )}
+          {canEndorse && (policy.status === 'Active' || policy.status === 'Issued') ? (
+            <form
+              className="stack"
+              onSubmit={(event) => {
+                event.preventDefault()
+                crm.setNominee(policy.id, {
+                  name: nomineeName,
+                  relation: nomineeRelation,
+                  share: Number(nomineeShare),
+                })
+              }}
+            >
+              <div className="grid-2">
+                <Field label="Nominee name">
+                  <input value={nomineeName} onChange={(event) => setNomineeName(event.target.value)} />
+                </Field>
+                <Field label="Relation">
+                  <input value={nomineeRelation} onChange={(event) => setNomineeRelation(event.target.value)} />
+                </Field>
+              </div>
+              <Field label="Share %">
+                <input value={nomineeShare} onChange={(event) => setNomineeShare(event.target.value)} inputMode="numeric" />
+              </Field>
+              <button type="submit" className="btn tiny">
+                Record nominee
+              </button>
+            </form>
+          ) : null}
+        </section>
         <section>
           <h3>Endorsements</h3>
           {policy.endorsements.length === 0 ? <p className="quiet">None on this term.</p> : null}

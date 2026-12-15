@@ -1,23 +1,31 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { createContext, useContext } from 'react'
-import { allows, canSee } from './access.ts'
+import { allows, canSee, deskKind } from './access.ts'
 import { seedData } from './seed.ts'
 import {
   applyActivity,
   applyAgent,
+  applyStaff,
+  applyUpdateUser,
   applyAssign,
+  applyAssignMany,
+  applyRoundRobin,
+  applySourceRule,
   applyCancel,
   applyClaim,
   applyClaimDocs,
   applyClaimStatus,
   applyCommission,
   applyContacted,
+  applyInterested,
+  applyNotConnected,
   applyConvert,
   applyCreateLead,
   applyCreateQuote,
   applyDependent,
   applyEndorsement,
+  applySetNominee,
   applyFollowUp,
   applyImport,
   applyIssue,
@@ -27,9 +35,11 @@ import {
   applyPayment,
   applyQuoteStatus,
   applyRefund,
+  applyKycDecision,
   applyRejectKyc,
   applyReminderDone,
   applyProposalStatus,
+  applyLoseRenewal,
   applyRenew,
   applySubmitProposal,
   applyTicket,
@@ -43,6 +53,7 @@ import {
 import type {
   Activity,
   ActivityKind,
+  AssignmentRule,
   ClaimStatus,
   CommissionStatus,
   Data,
@@ -55,14 +66,16 @@ import type {
   ProposalStatus,
   QuoteStatus,
   Result,
+  Role,
   Segment,
+  Source,
   TicketKind,
   TicketStatus,
   User,
   View,
 } from './types.ts'
 
-const STORAGE_KEY = 'nivaara-broker-v4'
+const STORAGE_KEY = 'nivaara-broker-v7'
 const USER_KEY = 'nivaara-user'
 
 const CrmContext = createContext<Crm | null>(null)
@@ -73,7 +86,7 @@ function load(): Data {
     if (!raw) return normalize(seedData())
     const parsed = JSON.parse(raw) as Data
     if (
-      parsed?.version !== 4 ||
+      parsed?.version !== 7 ||
       !Array.isArray(parsed.users) ||
       !Array.isArray(parsed.policies) ||
       !Array.isArray(parsed.leads) ||
@@ -95,11 +108,23 @@ function loadUser() {
 export function CrmProvider({ children }: { children: ReactNode }) {
   const [data, setData] = useState<Data>(load)
   const [userId, setUserId] = useState(loadUser)
-  const [view, setView] = useState<View>('desk')
+  const [view, setViewState] = useState<View>('desk')
+  const [preset, setPreset] = useState<string | null>(null)
+  function setView(next: View) {
+    setPreset(null)
+    setViewState(next)
+  }
+  function openList(next: View, key: string) {
+    setPreset(key)
+    setViewState(next)
+  }
+  const [opened, setOpened] = useState(false)
   const [query, setQuery] = useState('')
   const [focus, setFocus] = useState<Focus | null>(null)
   const [modal, setModal] = useState<Modal | null>(null)
   const [toast, setToast] = useState<string | null>(null)
+  const dataRef = useRef(data)
+  dataRef.current = data
 
   const fallback = data.users.find((item) => item.roles.includes('Admin')) ?? data.users[0]
   const user = data.users.find((item) => item.id === userId) ?? fallback
@@ -112,9 +137,80 @@ export function CrmProvider({ children }: { children: ReactNode }) {
   }, [data])
 
   useEffect(() => {
+    function onStorage(event: StorageEvent) {
+      if (event.key !== STORAGE_KEY || !event.newValue) return
+      try {
+        const next = JSON.parse(event.newValue) as Data
+        if (next.version !== 7) return
+        const current = dataRef.current
+        const signedIn = current.users.find((item) => item.id === userId)
+        const agentId = signedIn?.agentId
+        if (agentId) {
+          const known = new Set(current.quotations.filter((quote) => quote.status === 'Accepted').map((quote) => quote.id))
+          const arrived = next.quotations.find(
+            (quote) => quote.agentId === agentId && quote.status === 'Accepted' && !known.has(quote.id),
+          )
+          if (arrived) {
+            const person =
+              next.customers.find((item) => item.id === arrived.customerId)?.name ??
+              next.leads.find((item) => item.id === arrived.leadId)?.name ??
+              'The customer'
+            setToast(`${person} accepted the quotation`)
+          }
+          const knownRejected = new Set(current.proposals.filter((proposal) => proposal.status === 'Rejected').map((proposal) => proposal.id))
+          const rejected = next.proposals.find((proposal) => proposal.status === 'Rejected' && !knownRejected.has(proposal.id))
+          const rejectedQuote = rejected ? next.quotations.find((quote) => quote.id === rejected.quotationId) : undefined
+          if (rejected && rejectedQuote?.agentId === agentId) {
+            const person =
+              next.customers.find((item) => item.id === rejected.customerId)?.name ??
+              next.leads.find((item) => item.id === rejected.leadId)?.name ??
+              'The customer'
+            setToast(`Insurer rejected ${person}. Offer another plan.`)
+          }
+          const before = new Map(current.claims.map((claim) => [claim.id, claim.status]))
+          const moved = next.claims.find((claim) => {
+            const policy = next.policies.find((item) => item.id === claim.policyId)
+            return policy?.agentId === agentId && before.get(claim.id) !== claim.status
+          })
+          if (moved) setToast(`${moved.number} is now ${moved.status}`)
+          const kycChanged = [...next.customers, ...next.leads].find((person) => {
+            if (person.agentId !== agentId) return false
+            if (person.kyc !== 'Rejected' && person.kyc !== 'On hold') return false
+            const previous = [...current.customers, ...current.leads].find((item) => item.id === person.id)
+            return previous?.kyc !== person.kyc
+          })
+          if (kycChanged) {
+            const outcome = kycChanged.kyc === 'Rejected' ? 'rejected' : 'put on hold'
+            setToast(`${kycChanged.name} KYC was ${outcome}. ${kycChanged.kycReason ?? ''}`)
+          }
+        }
+        if (signedIn && allows(signedIn, 'claims.review')) {
+          const arrived = [...next.customers, ...next.leads].find((person) => {
+            if (person.kyc !== 'Submitted') return false
+            const previous = [...current.customers, ...current.leads].find((item) => item.id === person.id)
+            return previous?.kyc !== 'Submitted'
+          })
+          if (arrived) setToast(`${arrived.name} sent KYC to check`)
+        }
+        setData(normalize(next))
+      } catch {
+        return
+      }
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [userId])
+
+  useEffect(() => {
     if (!user) return
     sessionStorage.setItem(USER_KEY, user.id)
   }, [user])
+
+  useEffect(() => {
+    if (opened || !user) return
+    setOpened(true)
+    if (deskKind(user) === 'agent') setView('desk')
+  }, [opened, user])
 
   useEffect(() => {
     if (!toast) return
@@ -154,12 +250,17 @@ export function CrmProvider({ children }: { children: ReactNode }) {
     focus,
     modal,
     toast,
+    preset,
     setView,
+    openList,
     setQuery,
     setUser(id: string) {
       setUserId(id)
+      setPreset(null)
       setModal(null)
       setQuery('')
+      setFocus(null)
+      setView('desk')
     },
     openFocus(next: Focus) {
       setFocus(next)
@@ -194,12 +295,36 @@ export function CrmProvider({ children }: { children: ReactNode }) {
       if (!user || !allows(user, 'leads.assign')) return setToast('Lead assignment sits with the sales manager')
       run(applyAssign(data, leadId, agentId, user.id))
     },
+    distributeLeads() {
+      if (!user || !allows(user, 'leads.assign')) return setToast('Lead assignment sits with the sales manager')
+      run(applyRoundRobin(data, user.id))
+    },
+    assignLeads(leadIds: string[], agentId: string) {
+      if (!user || !allows(user, 'leads.assign')) return setToast('Lead assignment sits with the sales manager')
+      run(applyAssignMany(data, leadIds, agentId, user.id))
+    },
     markContacted(leadId: string) {
       const lead = data.leads.find((item) => item.id === leadId)
       if (!lead || !user) return
       const denied = owns(lead.agentId)
       if (denied) return setToast(denied)
       run(applyContacted(data, leadId))
+    },
+    markInterested(leadId: string) {
+      const lead = data.leads.find((item) => item.id === leadId)
+      if (!lead || !user) return
+      const denied = owns(lead.agentId)
+      if (denied) return setToast(denied)
+      const result = applyInterested(data, leadId)
+      run(result)
+      if (result.ok) setModal({ type: 'quote', leadId })
+    },
+    markNotConnected(leadId: string) {
+      const lead = data.leads.find((item) => item.id === leadId)
+      if (!lead || !user) return
+      const denied = owns(lead.agentId)
+      if (denied) return setToast(denied)
+      run(applyNotConnected(data, leadId, user.id))
     },
     setFollowUp(leadId: string, date: string) {
       const lead = data.leads.find((item) => item.id === leadId)
@@ -224,6 +349,11 @@ export function CrmProvider({ children }: { children: ReactNode }) {
       const denied = owns(agentId)
       if (denied) return setToast(denied)
       run(applyCreateQuote(data, input, user.id))
+    },
+    acceptQuote(quoteId: string) {
+      const quote = data.quotations.find((item) => item.id === quoteId)
+      if (!quote || quote.status !== 'Sent') return setToast('This quote is not waiting for a decision')
+      run(applyQuoteStatus(data, quoteId, 'Accepted', 'customer'))
     },
     setQuoteStatus(quoteId: string, status: QuoteStatus) {
       const quote = data.quotations.find((item) => item.id === quoteId)
@@ -272,6 +402,12 @@ export function CrmProvider({ children }: { children: ReactNode }) {
       if (!user || !allows(user, 'kyc.verify')) return setToast('KYC rejection sits with policy operations')
       run(applyRejectKyc(data, customerId, user.id))
     },
+    decideKyc(target: { type: 'lead' | 'customer'; id: string }, decision: 'Verified' | 'Rejected' | 'On hold', reason: string) {
+      if (!user || (!allows(user, 'claims.review') && !allows(user, 'kyc.verify'))) {
+        return setToast('KYC checks sit with the claims officer')
+      }
+      run(applyKycDecision(data, target, decision, reason, user.id))
+    },
     addDependent(customerId: string, name: string, relation: string) {
       const customer = data.customers.find((item) => item.id === customerId)
       if (!customer || !user || !allows(user, 'customers.edit')) return
@@ -297,12 +433,12 @@ export function CrmProvider({ children }: { children: ReactNode }) {
       if (!user || !allows(user, 'payments.reconcile')) return setToast('Refunds sit with the admin')
       run(applyRefund(data, paymentId, user.id))
     },
-    issuePolicy(quotationId: string) {
+    issuePolicy(quotationId: string, details?: { number: string; end: string }) {
       const quote = data.quotations.find((item) => item.id === quotationId)
       if (!quote || !user || !allows(user, 'policies.issue_record')) {
-        return setToast('Recording an issued policy sits with policy operations')
+        return setToast('Recording an issued policy sits with the admin')
       }
-      run(applyIssue(data, quotationId, user.id))
+      run(applyIssue(data, quotationId, user.id, details))
     },
     addEndorsement(policyId: string, note: string) {
       const policy = data.policies.find((item) => item.id === policyId)
@@ -311,11 +447,18 @@ export function CrmProvider({ children }: { children: ReactNode }) {
       if (denied) return setToast(denied)
       run(applyEndorsement(data, policyId, note, user.id))
     },
+    setNominee(policyId: string, nominee: { name: string; relation: string; share: number }) {
+      const policy = data.policies.find((item) => item.id === policyId)
+      if (!policy || !user || !allows(user, 'policies.endorse')) return setToast('This account cannot record a nominee')
+      const denied = owns(policy.agentId)
+      if (denied) return setToast(denied)
+      run(applySetNominee(data, policyId, nominee, user.id))
+    },
     cancelPolicy(policyId: string) {
       if (!user || !allows(user, 'policies.cancel')) return setToast('Cancellation sits with the organization admin')
       run(applyCancel(data, policyId, user.id))
     },
-    registerClaim(input: { policyId: string; peril: string; amount: number; note: string }) {
+    registerClaim(input: { policyId: string; peril: string; amount: number; note: string; incident: string; covered: boolean }) {
       const policy = data.policies.find((item) => item.id === input.policyId)
       if (!policy || !user) return
       const allowed =
@@ -383,6 +526,13 @@ export function CrmProvider({ children }: { children: ReactNode }) {
       }
       run(applyReminderDone(data, reminderId))
     },
+    loseRenewal(policyId: string, reason: string) {
+      const policy = data.policies.find((item) => item.id === policyId)
+      if (!policy || !user || !allows(user, 'policies.renew')) return setToast('Marking a renewal lost sits with the agent')
+      const denied = owns(policy.agentId)
+      if (denied) return setToast(denied)
+      run(applyLoseRenewal(data, policyId, reason, user.id))
+    },
     renewPolicy(policyId: string, input: { premium: number; mode: PayMode; receipt: string }) {
       const policy = data.policies.find((item) => item.id === policyId)
       if (!policy || !user || !allows(user, 'policies.renew')) return setToast('Binding the next term sits with the agent or the organization admin')
@@ -393,6 +543,18 @@ export function CrmProvider({ children }: { children: ReactNode }) {
     createAgent(input: { name: string; region: string; phone: string }) {
       if (!user || !allows(user, 'users.manage')) return setToast('Adding an agent sits with the organization admin')
       run(applyAgent(data, input, user.id))
+    },
+    createStaff(input: { name: string; role: Role; managerId?: string }) {
+      if (!user || !allows(user, 'users.manage')) return setToast('Adding a person sits with the organization admin')
+      run(applyStaff(data, input, user.id))
+    },
+    updateUser(userId: string, patch: { role?: Role; managerId?: string }) {
+      if (!user || !allows(user, 'users.manage')) return setToast('Access changes sit with the organization admin')
+      run(applyUpdateUser(data, userId, patch, user.id))
+    },
+    setSourceRule(source: Source, patch: { enabled?: boolean; rule?: AssignmentRule }) {
+      if (!user || !allows(user, 'users.manage')) return setToast('Lead source rules sit with the organization admin')
+      run(applySourceRule(data, source, patch, user.id))
     },
     setCommission(commissionId: string, status: CommissionStatus) {
       if (!user || !allows(user, 'commissions.manage')) return setToast('Commission payouts sit with the admin')
@@ -406,7 +568,16 @@ export function CrmProvider({ children }: { children: ReactNode }) {
       run(applySubmitProposal(data, quotationId, user.id))
     },
     setProposalStatus(proposalId: string, status: ProposalStatus, note: string) {
-      if (!user || !allows(user, 'proposals.manage')) return setToast('Proposal tracking sits with policy operations')
+      if (!user) return
+      const proposal = data.proposals.find((item) => item.id === proposalId)
+      const quote = proposal ? data.quotations.find((item) => item.id === proposal.quotationId) : undefined
+      const agentResubmits =
+        proposal?.status === 'More information' &&
+        status === 'Document check' &&
+        allows(user, 'proposals.submit') &&
+        quote &&
+        !owns(quote.agentId)
+      if (!agentResubmits && !allows(user, 'proposals.manage')) return setToast('Proposal checks sit with the admin')
       run(applyProposalStatus(data, proposalId, status, note, user.id))
     },
     createTicket(input: { customerId: string; kind: TicketKind; subject: string; department: Department }) {
@@ -441,11 +612,13 @@ type Crm = {
   book: Data
   user: User
   view: View
+  preset: string | null
   query: string
   focus: Focus | null
   modal: Modal | null
   toast: string | null
   setView: (view: View) => void
+  openList: (view: View, preset: string) => void
   setQuery: (query: string) => void
   setUser: (id: string) => void
   openFocus: (focus: Focus) => void
@@ -456,10 +629,15 @@ type Crm = {
   createLead: (input: LeadInput) => void
   importLeads: (text: string, agentId: string) => void
   assignLead: (leadId: string, agentId: string) => void
+  distributeLeads: () => void
+  assignLeads: (leadIds: string[], agentId: string) => void
   markContacted: (leadId: string) => void
+  markInterested: (leadId: string) => void
+  markNotConnected: (leadId: string) => void
   setFollowUp: (leadId: string, date: string) => void
   markLost: (leadId: string, reason: string) => void
   createQuote: (input: { leadId?: string; customerId?: string; productId: string; premium: number; sumInsured: number }) => void
+  acceptQuote: (quoteId: string) => void
   setQuoteStatus: (quoteId: string, status: QuoteStatus) => void
   convertLead: (
     leadId: string,
@@ -478,6 +656,11 @@ type Crm = {
   setKycDocs: (customerId: string, docs: Data['customers'][number]['kycDocs'], pan: string) => void
   verifyKyc: (customerId: string) => void
   rejectKyc: (customerId: string) => void
+  decideKyc: (
+    target: { type: 'lead' | 'customer'; id: string },
+    decision: 'Verified' | 'Rejected' | 'On hold',
+    reason: string,
+  ) => void
   addDependent: (customerId: string, name: string, relation: string) => void
   recordPayment: (input: {
     quotationId?: string
@@ -488,16 +671,21 @@ type Crm = {
     asDue: boolean
   }) => void
   refundPayment: (paymentId: string) => void
-  issuePolicy: (quotationId: string) => void
+  issuePolicy: (quotationId: string, details?: { number: string; end: string }) => void
   addEndorsement: (policyId: string, note: string) => void
+  setNominee: (policyId: string, nominee: { name: string; relation: string; share: number }) => void
   cancelPolicy: (policyId: string) => void
-  registerClaim: (input: { policyId: string; peril: string; amount: number; note: string }) => void
+  registerClaim: (input: { policyId: string; peril: string; amount: number; note: string; incident: string; covered: boolean }) => void
   setClaimDocs: (claimId: string, docs: DocFlag[]) => void
   setClaimStatus: (claimId: string, status: ClaimStatus, note: string, settlement?: number) => void
   addActivity: (input: { entity: Activity['entity']; entityId: string; kind: ActivityKind; body: string }) => void
   completeReminder: (reminderId: string) => void
+  loseRenewal: (policyId: string, reason: string) => void
   renewPolicy: (policyId: string, input: { premium: number; mode: PayMode; receipt: string }) => void
   createAgent: (input: { name: string; region: string; phone: string }) => void
+  createStaff: (input: { name: string; role: Role; managerId?: string }) => void
+  updateUser: (userId: string, patch: { role?: Role; managerId?: string }) => void
+  setSourceRule: (source: Source, patch: { enabled?: boolean; rule?: AssignmentRule }) => void
   setCommission: (commissionId: string, status: CommissionStatus) => void
   submitProposal: (quotationId: string) => void
   setProposalStatus: (proposalId: string, status: ProposalStatus, note: string) => void

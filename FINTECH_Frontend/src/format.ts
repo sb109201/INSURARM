@@ -130,11 +130,15 @@ export function toneFor(value: string) {
     case 'More information':
     case 'Assigned':
     case 'Waiting':
+    case 'On hold':
+    case 'Task':
+    case 'Call and quote':
     case 'Pending':
     case 'Accrued':
     case 'Payable':
     case 'Open':
       return 'wait'
+    case 'At risk':
     case 'Overdue':
     case 'Rejected':
     case 'Declined':

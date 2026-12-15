@@ -38,6 +38,10 @@ import {
   type QuoteStatus,
   type ReminderWindow,
   type Result,
+  type AssignmentRule,
+  type SourceRule,
+  SOURCES,
+  type Role,
   type Segment,
   type Source,
   type Ticket,
@@ -71,6 +75,7 @@ const SOURCE_SCORE: Record<Source, number> = {
   Agent: 70,
   'Walk-in': 62,
   Website: 54,
+  Policybazaar: 66,
   Campaign: 42,
   Import: 36,
 }
@@ -87,7 +92,7 @@ const CLAIM_NEXT: Record<ClaimStatus, ClaimStatus[]> = {
 }
 
 const PROPOSAL_NEXT: Record<ProposalStatus, ProposalStatus[]> = {
-  Submitted: ['Document check', 'Rejected'],
+  Submitted: ['Document check', 'More information', 'Rejected'],
   'Document check': ['Insurer review', 'More information', 'Rejected'],
   'More information': ['Document check', 'Rejected'],
   'Insurer review': ['Approved', 'More information', 'Rejected'],
@@ -250,7 +255,37 @@ export function normalize(data: Data): Data {
       })
     }
   }
-  return { ...data, payments, reminders }
+  return { ...data, payments, reminders, sourceRules: sourceRulesFor(data) }
+}
+
+export function sourceRulesFor(data: Data): SourceRule[] {
+  return SOURCES.map((source) => {
+    const found = data.sourceRules?.find((rule) => rule.source === source)
+    return {
+      source,
+      enabled: found?.enabled ?? true,
+      rule: found?.rule === 'Manual' ? 'Manual' : 'Round robin',
+    }
+  })
+}
+
+export function applySourceRule(
+  data: Data,
+  source: Source,
+  patch: { enabled?: boolean; rule?: AssignmentRule },
+  actorId: string,
+): Result {
+  const rules = sourceRulesFor(data).map((rule) => (rule.source === source ? { ...rule, ...patch } : rule))
+  const next = rules.find((rule) => rule.source === source)
+  const detail = next?.enabled === false ? 'off' : next?.rule === 'Manual' ? 'manual assignment' : 'round robin'
+  return ok(
+    {
+      ...data,
+      sourceRules: rules,
+      audits: pushAudit(data, actorId, 'Lead source updated', `${source} is ${detail}`),
+    },
+    `${source} is ${detail}`,
+  )
 }
 
 function unionById<T extends { id: string }>(left: T[], right: T[]) {
@@ -356,6 +391,7 @@ export function scopeBook(data: Data, user: User): Data {
   }
   if (allows(user, 'claims.review')) {
     slices.push(withoutOperations(data, {
+      leads: data.leads,
       customers: data.customers,
       policies: data.policies,
       claims: data.claims,
@@ -517,6 +553,47 @@ export function applyImport(data: Data, text: string, agentId: string, actorId: 
   return ok(next, `Imported ${added} lead${added === 1 ? '' : 's'}. Skipped ${skipped}.`, { view: 'leads' })
 }
 
+export function applyRoundRobin(data: Data, actorId: string): Result {
+  const agents = data.agents.filter((agent) => agent.active)
+  if (agents.length === 0) return fail(data, 'Add an active agent first')
+  const rules = sourceRulesFor(data)
+  const open = data.leads.filter((lead) => {
+    const rule = rules.find((item) => item.source === lead.source)
+    if (rule && (!rule.enabled || rule.rule === 'Manual')) return false
+    return !lead.agentId && lead.status !== 'Converted' && lead.status !== 'Lost'
+  })
+  if (open.length === 0) return fail(data, 'No unassigned leads')
+  const owner = new Map(open.map((lead, index) => [lead.id, agents[index % agents.length]?.id ?? '']))
+  return ok(
+    {
+      ...data,
+      leads: data.leads.map((lead) => (owner.has(lead.id) ? { ...lead, agentId: owner.get(lead.id) ?? '', attempts: 0 } : lead)),
+      audits: pushAudit(data, actorId, 'Leads distributed', `${open.length} unassigned leads, round robin`),
+    },
+    `Distributed ${open.length} leads across ${agents.length} agents`,
+  )
+}
+
+export function applyAssignMany(data: Data, leadIds: string[], agentId: string, actorId: string): Result {
+  const agent = data.agents.find((item) => item.id === agentId && item.active)
+  if (!agent) return fail(data, 'Choose an active agent')
+  const chosen = new Set(leadIds)
+  const open = data.leads.filter((lead) => chosen.has(lead.id) && lead.status !== 'Converted' && lead.status !== 'Lost')
+  if (open.length === 0) return fail(data, 'Select open leads first')
+  const ids = new Set(open.map((lead) => lead.id))
+  return ok(
+    {
+      ...data,
+      leads: data.leads.map((lead) => (ids.has(lead.id) ? { ...lead, agentId, attempts: 0 } : lead)),
+      quotations: data.quotations.map((quote) =>
+        quote.leadId && ids.has(quote.leadId) && !quote.customerId ? { ...quote, agentId } : quote,
+      ),
+      audits: pushAudit(data, actorId, 'Leads assigned', `${open.length} leads → ${agent.name}`),
+    },
+    `Assigned ${open.length} leads to ${agent.name}`,
+  )
+}
+
 export function applyAssign(data: Data, leadId: string, agentId: string, actorId: string): Result {
   const lead = data.leads.find((item) => item.id === leadId)
   const agent = data.agents.find((item) => item.id === agentId && item.active)
@@ -526,7 +603,7 @@ export function applyAssign(data: Data, leadId: string, agentId: string, actorId
   return ok(
     {
       ...data,
-      leads: data.leads.map((item) => (item.id === leadId ? { ...item, agentId } : item)),
+      leads: data.leads.map((item) => (item.id === leadId ? { ...item, agentId, attempts: 0 } : item)),
       quotations: data.quotations.map((quote) => (quote.leadId === leadId && !quote.customerId ? { ...quote, agentId } : quote)),
       audits: pushAudit(data, actorId, 'Lead assigned', `${lead.name} → ${agent.name}`),
     },
@@ -551,6 +628,64 @@ export function applyContacted(data: Data, leadId: string): Result {
       }),
     },
     `${lead.name} marked contacted`,
+  )
+}
+
+const CALL_TRIES = 5
+
+export function applyInterested(data: Data, leadId: string): Result {
+  const lead = data.leads.find((item) => item.id === leadId)
+  if (!lead) return fail(data, 'Lead not found')
+  if (lead.status === 'Converted' || lead.status === 'Lost') return fail(data, 'This lead is closed')
+  const status = lead.status === 'New' || lead.status === 'Follow-up' ? 'Contacted' : lead.status
+  return ok(
+    {
+      ...data,
+      leads: data.leads.map((item) => (item.id === leadId ? { ...item, status } : item)),
+      activities: pushActivity(data, {
+        kind: 'Call',
+        body: 'Interested. Collect the customer details and prepare a quote.',
+        entity: 'lead',
+        entityId: leadId,
+        agentId: lead.agentId,
+      }),
+    },
+    `${lead.name} is interested. Add the details, then share two or three quotes.`,
+  )
+}
+
+export function applyNotConnected(data: Data, leadId: string, actorId: string): Result {
+  const lead = data.leads.find((item) => item.id === leadId)
+  if (!lead) return fail(data, 'Lead not found')
+  if (lead.status === 'Converted' || lead.status === 'Lost') return fail(data, 'This lead is closed')
+  const attempts = (lead.attempts ?? 0) + 1
+  if (attempts >= CALL_TRIES) {
+    return ok(
+      {
+        ...data,
+        leads: data.leads.map((item) =>
+          item.id === leadId ? { ...item, attempts, agentId: '', status: 'New', followUp: null } : item,
+        ),
+        audits: pushAudit(data, actorId, 'Lead returned', `${lead.name} after ${CALL_TRIES} tries`),
+      },
+      `${lead.name} went back to the manager after ${CALL_TRIES} tries`,
+    )
+  }
+  return ok(
+    {
+      ...data,
+      leads: data.leads.map((item) =>
+        item.id === leadId ? { ...item, attempts, status: item.status === 'New' ? 'Contacted' : item.status, followUp: addDays(TODAY, 1) } : item,
+      ),
+      activities: pushActivity(data, {
+        kind: 'Call',
+        body: `Not connected. Try ${attempts} of ${CALL_TRIES}.`,
+        entity: 'lead',
+        entityId: leadId,
+        agentId: lead.agentId,
+      }),
+    },
+    `No answer. Try ${attempts} of ${CALL_TRIES}. It comes back tomorrow.`,
   )
 }
 
@@ -666,13 +801,23 @@ export function applyQuoteStatus(data: Data, quoteId: string, status: QuoteStatu
     data.customers.find((customer) => customer.id === quote.customerId)?.name ??
     data.leads.find((lead) => lead.id === quote.leadId)?.name ??
     'Prospect'
+  const accepted = status === 'Accepted'
   return ok(
     {
       ...data,
       quotations: data.quotations.map((item) => (item.id === quoteId ? { ...item, status } : item)),
+      activities: accepted
+        ? pushActivity(data, {
+            kind: 'Note',
+            body: 'Customer accepted this quotation.',
+            entity: quote.customerId ? 'customer' : 'lead',
+            entityId: quote.customerId ?? quote.leadId ?? quote.id,
+            agentId: quote.agentId,
+          })
+        : data.activities,
       audits: pushAudit(data, actorId, `Quotation ${status.toLowerCase()}`, name),
     },
-    `${name} quotation ${status.toLowerCase()}`,
+    accepted ? `${name} accepted the quotation` : `${name} quotation ${status.toLowerCase()}`,
   )
 }
 
@@ -768,7 +913,9 @@ export function applyGovId(
     return ok(
       {
         ...data,
-        leads: data.leads.map((item) => (item.id === lead.id ? { ...item, govId } : item)),
+        leads: data.leads.map((item) =>
+          item.id === lead.id ? { ...item, govId, kyc: 'Submitted', kycReason: '' } : item,
+        ),
         activities: pushActivity(data, {
           kind: 'Note',
           body: `${input.kind} uploaded: ${fileName}`,
@@ -777,7 +924,7 @@ export function applyGovId(
           agentId: lead.agentId,
         }),
       },
-      `${lead.name} uploaded ${input.kind}`,
+      `${lead.name} sent their KYC. It is with the claims officer.`,
     )
   }
   const customer = data.customers.find((item) => item.id === target.id)
@@ -787,7 +934,14 @@ export function applyGovId(
       ...data,
       customers: data.customers.map((item) =>
         item.id === customer.id
-          ? { ...item, govId, kycDocs: { ...item.kycDocs, address: true, photo: true }, kyc: item.kyc === 'Verified' ? item.kyc : 'Pending' }
+          ? {
+              ...item,
+              govId,
+              kycDocs: { ...item.kycDocs, address: true, photo: true },
+              kyc: 'Submitted',
+              kycReason: '',
+              consent: item.consent.accepted ? item.consent : { accepted: true, at: stamp(), purpose: CONSENT_PURPOSE },
+            }
           : item,
       ),
       activities: pushActivity(data, {
@@ -798,7 +952,7 @@ export function applyGovId(
         agentId: customer.agentId,
       }),
     },
-    `${customer.name} uploaded ${input.kind}`,
+    `${customer.name} sent their KYC. It is with the claims officer.`,
   )
 }
 
@@ -845,6 +999,75 @@ export function applyVerifyKyc(data: Data, customerId: string, actorId: string):
       audits: pushAudit(data, actorId, 'KYC verified', customer.name),
     },
     `${customer.name} KYC verified`,
+  )
+}
+
+export function applyKycDecision(
+  data: Data,
+  target: { type: 'lead' | 'customer'; id: string },
+  decision: 'Verified' | 'Rejected' | 'On hold',
+  reason: string,
+  actorId: string,
+): Result {
+  const why = reason.trim()
+  if (decision !== 'Verified' && why.length < 3) return fail(data, 'Record why this KYC was not approved')
+  if (target.type === 'lead') {
+    const lead = data.leads.find((item) => item.id === target.id)
+    if (!lead) return fail(data, 'Lead not found')
+    if (!lead.govId) return fail(data, 'The form has not been submitted')
+    return ok(
+      {
+        ...data,
+        leads: data.leads.map((item) =>
+          item.id === lead.id ? { ...item, kyc: decision, kycReason: decision === 'Verified' ? '' : why } : item,
+        ),
+        activities: pushActivity(data, {
+          kind: 'Note',
+          body:
+            decision === 'Verified'
+              ? `KYC approved.`
+              : `KYC ${decision === 'Rejected' ? 'rejected' : 'put on hold'}. ${why}`,
+          entity: 'lead',
+          entityId: lead.id,
+          agentId: lead.agentId,
+        }),
+        audits: pushAudit(data, actorId, `KYC ${decision.toLowerCase()}`, lead.name),
+      },
+      decision === 'Verified'
+        ? `${lead.name} KYC approved`
+        : `${lead.name} KYC ${decision === 'Rejected' ? 'rejected' : 'on hold'}. The form was sent again.`,
+    )
+  }
+  const customer = data.customers.find((item) => item.id === target.id)
+  if (!customer) return fail(data, 'Customer not found')
+  if (decision === 'Verified') {
+    if (!customer.consent.accepted) return fail(data, 'Record consent before verifying KYC')
+    const checklist = Boolean(customer.maskedPan && customer.kycDocs.pan && customer.kycDocs.address && customer.kycDocs.photo)
+    if (!customer.govId && !checklist) return fail(data, 'The form has not been submitted')
+  } else if (!customer.govId) {
+    return fail(data, 'The form has not been submitted')
+  }
+  return ok(
+    {
+      ...data,
+      customers: data.customers.map((item) =>
+        item.id === customer.id ? { ...item, kyc: decision, kycReason: decision === 'Verified' ? '' : why } : item,
+      ),
+      activities: pushActivity(data, {
+        kind: 'Note',
+        body:
+          decision === 'Verified'
+            ? `KYC approved.`
+            : `KYC ${decision === 'Rejected' ? 'rejected' : 'put on hold'}. ${why}`,
+        entity: 'customer',
+        entityId: customer.id,
+        agentId: customer.agentId,
+      }),
+      audits: pushAudit(data, actorId, `KYC ${decision.toLowerCase()}`, customer.name),
+    },
+    decision === 'Verified'
+      ? `${customer.name} KYC approved`
+      : `${customer.name} KYC ${decision === 'Rejected' ? 'rejected' : 'on hold'}. The form was sent again.`,
   )
 }
 
@@ -943,7 +1166,12 @@ export function applyRefund(data: Data, paymentId: string, actorId: string): Res
   )
 }
 
-export function applyIssue(data: Data, quotationId: string, actorId: string): Result {
+export function applyIssue(
+  data: Data,
+  quotationId: string,
+  actorId: string,
+  input?: { number?: string; end?: string },
+): Result {
   const quote = data.quotations.find((item) => item.id === quotationId)
   if (!quote) return fail(data, 'Quotation not found')
   const blockers = issueBlockers(data, quote)
@@ -951,9 +1179,14 @@ export function applyIssue(data: Data, quotationId: string, actorId: string): Re
   const customer = data.customers.find((item) => item.id === quote.customerId)
   const product = data.products.find((item) => item.id === quote.productId)
   if (!customer || !product) return fail(data, 'Quotation is missing a customer or product')
+  const number = input?.number?.trim() || nextPolicyNumber(data.policies, product.line)
+  const end = input?.end || addYears(TODAY, 1)
+  if (number.length < 3) return fail(data, 'Enter the policy number')
+  if (data.policies.some((policy) => policy.number === number)) return fail(data, 'That policy number is already on the book')
+  if (end <= TODAY) return fail(data, 'Expiry must be after today')
   const policy: Policy = {
     id: uid('pol'),
-    number: nextPolicyNumber(data.policies, product.line),
+    number,
     customerId: customer.id,
     quotationId: quote.id,
     insurerId: product.insurerId,
@@ -963,7 +1196,7 @@ export function applyIssue(data: Data, quotationId: string, actorId: string): Re
     sumInsured: quote.sumInsured,
     status: 'Active',
     start: TODAY,
-    end: addYears(TODAY, 1),
+    end,
     agentId: customer.agentId,
     cover: product.name,
     endorsements: [],
@@ -972,6 +1205,9 @@ export function applyIssue(data: Data, quotationId: string, actorId: string): Re
     {
       ...data,
       policies: [policy, ...data.policies],
+      leads: data.leads.map((lead) =>
+        lead.id === quote.leadId && lead.status !== 'Lost' ? { ...lead, status: 'Converted' as const, customerId: customer.id } : lead,
+      ),
       proposals: data.proposals.map((proposal) =>
         proposal.quotationId === quote.id
           ? { ...proposal, status: 'Policy issued' as const, updated: TODAY, note: `Recorded as ${policy.number}.` }
@@ -1014,6 +1250,31 @@ export function applyEndorsement(data: Data, policyId: string, note: string, act
   )
 }
 
+export function applySetNominee(
+  data: Data,
+  policyId: string,
+  nominee: { name: string; relation: string; share: number },
+  actorId: string,
+): Result {
+  const policy = data.policies.find((item) => item.id === policyId)
+  if (!policy) return fail(data, 'Policy not found')
+  const name = nominee.name.trim()
+  const relation = nominee.relation.trim()
+  const share = Math.round(nominee.share)
+  if (name.length < 2) return fail(data, 'Enter the nominee name')
+  if (relation.length < 2) return fail(data, 'Enter how they are related')
+  if (share < 1 || share > 100) return fail(data, 'Share is a percentage from 1 to 100')
+  const customer = data.customers.find((item) => item.id === policy.customerId)
+  return ok(
+    {
+      ...data,
+      policies: data.policies.map((item) => (item.id === policyId ? { ...item, nominee: { name, relation, share } } : item)),
+      audits: pushAudit(data, actorId, 'Nominee recorded', `${policy.number} · ${name}`),
+    },
+    `${name} recorded as nominee for ${customer?.name ?? policy.number}`,
+  )
+}
+
 export function applyCancel(data: Data, policyId: string, actorId: string): Result {
   const policy = data.policies.find((item) => item.id === policyId)
   if (!policy) return fail(data, 'Policy not found')
@@ -1034,15 +1295,20 @@ export function applyCancel(data: Data, policyId: string, actorId: string): Resu
 
 export function applyClaim(
   data: Data,
-  input: { policyId: string; peril: string; amount: number; note: string },
+  input: { policyId: string; peril: string; amount: number; note: string; incident: string; covered: boolean },
   actorId: string,
   handlerId: string,
 ): Result {
   const policy = data.policies.find((item) => item.id === input.policyId)
   if (!policy) return fail(data, 'Policy not found')
-  if (!inForce(policy)) return fail(data, 'Claims are registered against an in-force policy')
+  if (policy.status !== 'Active') return fail(data, 'The policy is not active')
+  if (!input.incident || input.incident < policy.start || input.incident > policy.end) {
+    return fail(data, 'The incident date is outside the policy period')
+  }
+  if (!input.covered) return fail(data, 'Confirm that this incident is within the cover')
   if (input.peril.trim().length < 3) return fail(data, 'Describe the loss')
   if (input.amount <= 0) return fail(data, 'Estimated amount must be above zero')
+  if (input.amount > policy.sumInsured) return fail(data, 'The estimate is above the sum insured')
   const claim: Claim = {
     id: uid('cl'),
     number: nextClaimNumber(data.claims),
@@ -1053,6 +1319,7 @@ export function applyClaim(
     status: 'Initiated',
     handlerId,
     insurerNote: input.note.trim(),
+    incident: input.incident,
     filed: TODAY,
     docs: defaultClaimDocs(policy.line),
   }
@@ -1097,20 +1364,32 @@ export function applyClaimStatus(
   const claim = data.claims.find((item) => item.id === claimId)
   if (!claim) return fail(data, 'Claim not found')
   if (!CLAIM_NEXT[claim.status].includes(status)) return fail(data, 'That claim step is not available')
+  if ((status === 'Approved' || status === 'Rejected') && input.note.trim().length < 3) {
+    return fail(data, 'Record the reason for this decision')
+  }
+  if (status === 'Approved' && (!input.settlement || input.settlement <= 0)) return fail(data, 'Enter the approved amount')
   if (status === 'Settled') {
-    if (!input.settlement || input.settlement <= 0) return fail(data, 'Enter the settlement amount')
+    if (!input.settlement || input.settlement <= 0) return fail(data, 'Enter the amount paid')
   }
   const customer = data.customers.find((item) => item.id === claim.customerId)
+  const policy = data.policies.find((item) => item.id === claim.policyId)
   const next: Claim = {
     ...claim,
     status,
     insurerNote: input.note.trim() || claim.insurerNote,
-    settlement: status === 'Settled' ? Math.round(input.settlement ?? claim.amount) : claim.settlement,
+    settlement: status === 'Settled' || status === 'Approved' ? Math.round(input.settlement ?? claim.amount) : claim.settlement,
   }
   return ok(
     {
       ...data,
       claims: data.claims.map((item) => (item.id === claimId ? next : item)),
+      activities: pushActivity(data, {
+        kind: 'Note',
+        body: `${claim.number} is now ${status}.${input.note.trim() ? ` ${input.note.trim()}` : ''}`,
+        entity: 'claim',
+        entityId: claim.id,
+        agentId: policy?.agentId ?? '',
+      }),
       audits: pushAudit(
         data,
         actorId,
@@ -1189,6 +1468,7 @@ export function applyRenew(
     agentId: policy.agentId,
     cover: `Renewal of ${policy.number}. ${policy.cover}`,
     endorsements: [],
+    nominee: policy.nominee,
     priorPolicyId: policy.id,
   }
   const payment: Payment = {
@@ -1223,8 +1503,91 @@ export function applyRenew(
       }),
       audits: pushAudit(data, actorId, 'Policy renewed', `${policy.number} → ${nextPolicy.number}`),
     },
-    `Next term ${nextPolicy.number} bound for ${customer?.name ?? 'the client'}`,
+    `Renewed. ${nextPolicy.number} for ${customer?.name ?? 'the client'} starts ${start}.`,
     { focus: { type: 'policy', id: nextPolicy.id }, view: 'policies' },
+  )
+}
+
+export function applyLoseRenewal(data: Data, policyId: string, reason: string, actorId: string): Result {
+  const policy = data.policies.find((item) => item.id === policyId)
+  if (!policy) return fail(data, 'Policy not found')
+  if (policy.status !== 'Active') return fail(data, 'Only an in-force policy can be marked lost')
+  if (data.policies.some((item) => item.priorPolicyId === policy.id && item.status !== 'Cancelled')) {
+    return fail(data, 'The next term is already on the book')
+  }
+  const why = reason.trim()
+  if (why.length < 3) return fail(data, 'Record why the renewal was lost')
+  const customer = data.customers.find((item) => item.id === policy.customerId)
+  return ok(
+    {
+      ...data,
+      reminders: data.reminders.map((reminder) =>
+        reminder.policyId === policy.id && reminder.status === 'Open' ? { ...reminder, status: 'Lapsed', reason: why } : reminder,
+      ),
+      activities: pushActivity(data, {
+        kind: 'Note',
+        body: `Renewal lost. ${why}`,
+        entity: 'customer',
+        entityId: policy.customerId,
+        agentId: policy.agentId,
+      }),
+      audits: pushAudit(data, actorId, 'Renewal lost', `${policy.number} · ${why}`),
+    },
+    `${customer?.name ?? 'The customer'} renewal lost`,
+  )
+}
+
+export function applyUpdateUser(
+  data: Data,
+  userId: string,
+  patch: { role?: Role; managerId?: string },
+  actorId: string,
+): Result {
+  const person = data.users.find((user) => user.id === userId)
+  if (!person) return fail(data, 'Person not found')
+  if (userId === actorId && patch.role && patch.role !== 'Admin') return fail(data, 'Keep your own admin access')
+  const role = patch.role ?? person.roles[0]
+  if (!role) return fail(data, 'Choose a role')
+  const admins = data.users.filter((user) => user.roles.includes('Admin') && user.id !== userId)
+  if (person.roles.includes('Admin') && role !== 'Admin' && admins.length === 0) {
+    return fail(data, 'The organization needs one admin')
+  }
+  const managerId = patch.managerId === undefined ? person.managerId : patch.managerId
+  if (managerId) {
+    const manager = data.users.find((user) => user.id === managerId && user.roles.includes('Sales Manager'))
+    if (!manager) return fail(data, 'Choose a sales manager')
+  }
+  return ok(
+    {
+      ...data,
+      users: data.users.map((user) =>
+        user.id === userId ? { ...user, roles: [role], managerId: managerId || undefined } : user,
+      ),
+      audits: pushAudit(data, actorId, 'Access updated', `${person.name} · ${role}`),
+    },
+    `${person.name} is now ${role}`,
+  )
+}
+
+export function applyStaff(
+  data: Data,
+  input: { name: string; role: Role; managerId?: string },
+  actorId: string,
+): Result {
+  const name = input.name.trim()
+  if (name.length < 2) return fail(data, 'Enter a name')
+  if (input.role === 'Agent') return fail(data, 'Add an agent with a mobile number')
+  if (data.users.some((user) => user.name.toLowerCase() === name.toLowerCase())) return fail(data, 'That name is already on the desk')
+  if (input.managerId && !data.users.some((user) => user.id === input.managerId && user.roles.includes('Sales Manager'))) {
+    return fail(data, 'Choose a sales manager')
+  }
+  return ok(
+    {
+      ...data,
+      users: [...data.users, { id: uid('us'), name, roles: [input.role], managerId: input.managerId || undefined }],
+      audits: pushAudit(data, actorId, 'Person added', `${name} · ${input.role}`),
+    },
+    `${name} can sign in from the desk switcher`,
   )
 }
 
@@ -1281,7 +1644,7 @@ export function applySubmitProposal(data: Data, quotationId: string, actorId: st
   if (!quote) return fail(data, 'Quotation not found')
   if (quote.status !== 'Accepted') return fail(data, 'Accept the quotation before submitting a proposal')
   if (data.proposals.some((item) => item.quotationId === quote.id)) return fail(data, 'A proposal is already on file')
-  const ops = data.users.find((user) => user.roles.includes('Policy Operations'))
+  const ops = data.users.find((user) => user.roles.includes('Admin'))
   const proposal: Proposal = {
     id: uid('prp'),
     quotationId: quote.id,
@@ -1301,7 +1664,7 @@ export function applySubmitProposal(data: Data, quotationId: string, actorId: st
       proposals: [proposal, ...data.proposals],
       audits: pushAudit(data, actorId, 'Proposal submitted', person ?? quote.id),
     },
-    'Proposal submitted to policy operations',
+    'Proposal sent to the admin to check',
     { view: 'proposals' },
   )
 }
@@ -1329,9 +1692,25 @@ export function applyProposalStatus(
           ? { ...item, status, note: note.trim() || item.note, updated: TODAY }
           : item,
       ),
+      activities:
+        status === 'Rejected' && quote
+          ? pushActivity(data, {
+              kind: 'Note',
+              body: 'The insurer rejected this proposal. Offer another plan.',
+              entity: quote.customerId ? 'customer' : 'lead',
+              entityId: quote.customerId ?? quote.leadId ?? quote.id,
+              agentId: quote.agentId,
+            })
+          : data.activities,
       audits: pushAudit(data, actorId, `Proposal ${status.toLowerCase()}`, `${person ?? quote?.id ?? ''} · ${quote?.line ?? ''}`),
     },
-    status === 'Approved' ? 'Insurer accepted the proposal. The policy can now be recorded.' : `Proposal marked ${status.toLowerCase()}`,
+    status === 'Approved'
+      ? 'Insurer accepted the proposal. Record the policy number and expiry.'
+      : status === 'More information'
+        ? 'Sent back to the agent. They need to add what is missing.'
+        : status === 'Rejected'
+          ? `${person ?? 'The customer'} was declined. The agent can offer another plan.`
+          : `Proposal marked ${status.toLowerCase()}`,
     { view: 'proposals' },
   )
 }
@@ -1410,6 +1789,21 @@ export type DeskMetrics = {
   renewalRate: number | null
   byLine: { line: Line; premium: number }[]
   byAgent: { agentId: string; name: string; premium: number; customers: number; leads: number }[]
+}
+
+export function persistency(book: Data) {
+  const closed = book.reminders.filter(
+    (reminder) => reminder.window === 30 && (reminder.status === 'Renewed' || reminder.status === 'Lapsed'),
+  )
+  const score = (rows: typeof closed) => {
+    const renewed = rows.filter((reminder) => reminder.status === 'Renewed').length
+    return { renewed, closed: rows.length, rate: rows.length ? renewed / rows.length : null }
+  }
+  const lines = LINES.map((line) => {
+    const rows = closed.filter((reminder) => book.policies.find((policy) => policy.id === reminder.policyId)?.line === line)
+    return { line, ...score(rows) }
+  }).filter((row) => row.closed > 0)
+  return { ...score(closed), lines }
 }
 
 export function metrics(book: Data): DeskMetrics {

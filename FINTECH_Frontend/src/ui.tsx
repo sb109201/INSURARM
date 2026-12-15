@@ -60,21 +60,16 @@ export function StagePages<T extends string>({
   count: (id: T) => number
 }) {
   return (
-    <div className="filters page-tabs" role="tablist" aria-label={label}>
-      {stages.map((stage) => (
-        <button
-          key={stage.id}
-          type="button"
-          role="tab"
-          aria-selected={value === stage.id}
-          className={value === stage.id ? 'seg on' : 'seg'}
-          onClick={() => onChange(stage.id)}
-        >
-          {stage.label}
-          <span className="stage-n">{count(stage.id)}</span>
-        </button>
-      ))}
-    </div>
+    <label className="filter-line">
+      <span>{label}</span>
+      <select className="filter-select" value={value} onChange={(event) => onChange(event.target.value as T)}>
+        {stages.map((stage) => (
+          <option key={stage.id} value={stage.id}>
+            {stage.label} ({count(stage.id)})
+          </option>
+        ))}
+      </select>
+    </label>
   )
 }
 
@@ -144,5 +139,66 @@ export function Overlay({
         <div className="overlay-body">{children}</div>
       </div>
     </div>
+  )
+}
+
+export type ProgressTone = 'progress' | 'done' | 'soon' | 'late' | 'rejected' | 'none'
+
+export const PROGRESS_LABEL: Record<ProgressTone, string> = {
+  progress: 'In progress',
+  done: 'Done',
+  soon: 'Due soon',
+  late: 'Overdue',
+  rejected: 'Rejected',
+  none: 'None',
+}
+
+export function targetTone(done: number, goal: number, hint?: 'soon' | 'late'): ProgressTone {
+  if (goal <= 0 && done <= 0) return 'none'
+  if (goal > 0 && done >= goal) return 'done'
+  if (hint === 'late') return 'late'
+  if (hint === 'soon') return 'soon'
+  return 'progress'
+}
+
+export function Meter({
+  label,
+  done,
+  goal,
+  text,
+  tone,
+}: {
+  label: string
+  done: number
+  goal: number
+  text: string
+  tone: ProgressTone
+}) {
+  const width = goal > 0 ? Math.min(100, Math.round((done / goal) * 100)) : 0
+  return (
+    <li className="bar-row">
+      <span>{label}</span>
+      <span className="track">
+        <span className={`fill ${tone}`} style={{ width: tone === 'none' ? '0%' : `${width}%` }} />
+      </span>
+      <b>
+        {text} · {PROGRESS_LABEL[tone]}
+      </b>
+    </li>
+  )
+}
+
+export function StepTrack({ label, steps }: { label: string; steps: { id: string; text: string; tone: ProgressTone }[] }) {
+  return (
+    <ol className="steps" aria-label={label}>
+      {steps.map((step) => (
+        <li key={step.id} className={step.tone}>
+          <span className="dot" />
+          <span>
+            {step.text} · {PROGRESS_LABEL[step.tone]}
+          </span>
+        </li>
+      ))}
+    </ol>
   )
 }

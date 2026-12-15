@@ -1,10 +1,12 @@
 import { allows, deskKind } from '../access.ts'
-import { formatLong, greeting, inr, inrCompact, matches, TODAY } from '../format.ts'
+import { daysUntil, formatLong, greeting, inrCompact, pct, TODAY } from '../format.ts'
 import { names } from '../names.ts'
 import { claimOpen, metrics } from '../rules.ts'
 import { useCrm } from '../store.tsx'
-import { Badge, LinePill } from '../ui.tsx'
-import { Leaderboard } from './Leaderboard.tsx'
+import { PROPOSAL_STATUSES } from '../types.ts'
+import { Badge, Meter, StepTrack, targetTone } from '../ui.tsx'
+import type { ProgressTone } from '../ui.tsx'
+import { KycReview } from './ClaimWork.tsx'
 
 export function Desk() {
   const crm = useCrm()
@@ -21,170 +23,88 @@ function OrgDesk() {
   const crm = useCrm()
   const stats = metrics(crm.book)
   const who = names(crm.data)
-  const maxLine = Math.max(...stats.byLine.map((row) => row.premium), 1)
-  const agents = stats.byAgent
-  const maxAgent = Math.max(...agents.map((row) => row.premium), 1)
-  const claims = crm.book.claims
-    .filter((claim) => claimOpen(claim.status))
-    .filter((claim) =>
-      matches(crm.query, [claim.number, claim.peril, who.customer(claim.customerId), claim.status]),
-    )
-  const followUps = stats.followUps.filter((lead) =>
-    matches(crm.query, [lead.name, lead.city, lead.line, lead.requirement]),
+  const leads = crm.book.leads
+  const claims = crm.book.claims.filter((claim) => claimOpen(claim.status))
+  const renewalsDue = crm.book.policies.filter(
+    (policy) => policy.status === 'Active' && daysUntil(policy.end) >= 0 && daysUntil(policy.end) <= 30,
   )
-
+  const toCheck = crm.book.proposals.filter((proposal) => proposal.status !== 'Policy issued' && proposal.status !== 'Rejected')
+  const target = crm.data.agents.filter((agent) => agent.active).reduce((sum, agent) => sum + agent.target, 0)
+  const contacted = leads.filter((lead) => lead.status !== 'New').length
+  const quoted = leads.filter((lead) => lead.status === 'Quoted' || lead.status === 'Converted').length
+  const proposed = leads.filter((lead) =>
+    crm.book.proposals.some(
+      (proposal) => proposal.leadId === lead.id || (lead.customerId !== undefined && proposal.customerId === lead.customerId),
+    ),
+  ).length
+  const policiesWon = leads.filter((lead) => lead.status === 'Converted').length
+  const funnel = [
+    { label: 'Leads', count: leads.length },
+    { label: 'Contacted', count: contacted },
+    { label: 'Quoted', count: quoted },
+    { label: 'Proposal', count: proposed },
+    { label: 'Policy', count: policiesWon },
+  ]
+  const renewed = crm.book.reminders.filter((reminder) => reminder.window === 30 && reminder.status === 'Renewed').length
+  const lapsed = crm.book.reminders.filter((reminder) => reminder.window === 30 && reminder.status === 'Lapsed').length
+  const renewalClosed = renewed + lapsed
+  const cards = [
+    { label: 'Total leads', value: String(leads.length), note: 'On the book', view: 'leads' as const, preset: 'leads:all' },
+    { label: 'Active policies', value: String(stats.activePolicies), note: 'In force', view: 'policies' as const, preset: 'policies:active' },
+    { label: 'Premium collected', value: inrCompact(stats.collected), note: 'Payments marked paid', view: 'premiums' as const, preset: 'payments:paid' },
+    { label: 'Open claims', value: String(claims.length), note: `Reserve ${inrCompact(stats.reserve)}`, view: 'claims' as const, preset: 'claims:open' },
+    { label: 'Renewals due', value: String(renewalsDue.length), note: 'Expiring within 30 days', view: 'renewals' as const, preset: 'renewals:30' },
+    { label: 'Proposals to check', value: String(toCheck.length), note: 'Waiting on admin', view: 'proposals' as const, preset: 'proposals:check' },
+  ]
+  const premiumTone = targetTone(stats.premiumInForce, target)
   return (
     <div className="stack">
       <p className="date-line">
         {greeting()}. {formatLong(TODAY)}.
       </p>
-      <div className="strip">
-        <span>{stats.customers} customers</span>
-        <span>{stats.activePolicies} active policies</span>
-        <span>{stats.ready.length} ready to issue</span>
-        <span>{followUps.length} follow-ups due</span>
-      </div>
-      <section className="stats">
-        <article className="stat">
-          <span>In-force premium</span>
-          <strong>{inrCompact(stats.premiumInForce)}</strong>
-          <em>Annual premium on active policies</em>
-        </article>
-        <article className="stat">
-          <span>Premium received</span>
-          <strong>{inrCompact(stats.collected)}</strong>
-          <em>Receipts on file. Issuance is separate.</em>
-        </article>
-        <article className="stat">
-          <span>Outstanding</span>
-          <strong>{inrCompact(stats.outstanding)}</strong>
-          <em>Due and overdue instalments</em>
-        </article>
-        <article className="stat">
-          <span>Open claim reserve</span>
-          <strong>{inrCompact(stats.reserve)}</strong>
-          <em>
-            {stats.openClaims} open {stats.openClaims === 1 ? 'file' : 'files'}
-          </em>
-        </article>
+      <section className="stats six">
+        {cards.map((card) => (
+          <button key={card.label} type="button" className="stat" onClick={() => crm.openList(card.view, card.preset)}>
+            <span>{card.label}</span>
+            <strong>{card.value}</strong>
+            <em>{card.note}</em>
+          </button>
+        ))}
       </section>
-
-      <section className="windows">
-        <button type="button" className="window" onClick={() => crm.setView('renewals')}>
-          <b>{stats.windows[30]}</b>
-          <span>30-day calls</span>
-        </button>
-        <button type="button" className="window" onClick={() => crm.setView('renewals')}>
-          <b>{stats.windows[15]}</b>
-          <span>15-day calls</span>
-        </button>
-        <button type="button" className="window warn" onClick={() => crm.setView('renewals')}>
-          <b>{stats.windows[7]}</b>
-          <span>7-day calls</span>
-        </button>
-        <button type="button" className="window" onClick={() => crm.setView('renewals')}>
-          <b>{stats.renewalRate === null ? '—' : `${Math.round(stats.renewalRate * 100)}%`}</b>
-          <span>Renewal conversion</span>
-        </button>
-        <button type="button" className="window" onClick={() => crm.setView('policies')}>
-          <b>{stats.ready.length}</b>
-          <span>Ready to issue</span>
-        </button>
+      <section className="panel">
+        <header className="panel-head">
+          <h2>Progress</h2>
+        </header>
+        <ul className="bars">
+          <Meter
+            label="Agency premium target"
+            done={stats.premiumInForce}
+            goal={target}
+            text={`${inrCompact(stats.premiumInForce)} of ${inrCompact(target)}`}
+            tone={premiumTone}
+          />
+        </ul>
+        <StepTrack
+          label="Lead to policy"
+          steps={funnel.map((step) => ({
+            id: step.label,
+            text: `${step.label} · ${step.count}`,
+            tone: (step.label === 'Policy' ? (step.count > 0 ? 'done' : 'none') : step.count > 0 ? 'progress' : 'none') as ProgressTone,
+          }))}
+        />
+        <StepTrack
+          label="Proposal stages"
+          steps={PROPOSAL_STATUSES.map((status) => {
+            const count = crm.book.proposals.filter((proposal) => proposal.status === status).length
+            const tone: ProgressTone =
+              count === 0 ? 'none' : status === 'Rejected' ? 'rejected' : status === 'Policy issued' ? 'done' : status === 'Approved' ? 'soon' : 'progress'
+            return { id: status, text: `${status} · ${count}`, tone }
+          })}
+        />
+        <p className="quiet">
+          Renewal rate {renewalClosed > 0 ? `${pct(renewed / renewalClosed)} · ${renewed} of ${renewalClosed}` : 'has no closed window yet'}.
+        </p>
       </section>
-
-      <div className="split">
-        <section className="panel">
-          <header className="panel-head">
-            <h2>Follow-ups due</h2>
-            <button type="button" className="btn ghost tiny" onClick={() => crm.setView('leads')}>
-              Pipeline
-            </button>
-          </header>
-          {followUps.length === 0 ? (
-            <p className="quiet">Nothing due today.</p>
-          ) : (
-            <ul className="plain">
-              {followUps.map((lead) => (
-                <li key={lead.id}>
-                  <button type="button" className="link-row" onClick={() => crm.openFocus({ type: 'lead', id: lead.id })}>
-                    <span>
-                      <strong>{lead.name}</strong>
-                      <small>
-                        {lead.city} · {who.agent(lead.agentId)}
-                      </small>
-                    </span>
-                    <LinePill line={lead.line} />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-        <section className="panel">
-          <header className="panel-head">
-            <h2>Open claims</h2>
-            <button type="button" className="btn ghost tiny" onClick={() => crm.setView('claims')}>
-              Register
-            </button>
-          </header>
-          {claims.length === 0 ? (
-            <p className="quiet">No open claims in this book.</p>
-          ) : (
-            <ul className="plain">
-              {claims.slice(0, 5).map((claim) => (
-                <li key={claim.id}>
-                  <button type="button" className="link-row" onClick={() => crm.openFocus({ type: 'claim', id: claim.id })}>
-                    <span>
-                      <strong>{claim.number}</strong>
-                      <small>
-                        {who.customer(claim.customerId)} · {inr(claim.amount)}
-                      </small>
-                    </span>
-                    <Badge value={claim.status} />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      </div>
-
-      <div className="split">
-        <section className="panel">
-          <header className="panel-head">
-            <h2>Premium by line</h2>
-            <span className="quiet">Active policies</span>
-          </header>
-          <div className="bars">
-            {stats.byLine.map((row) => (
-              <div className="bar-row" key={row.line}>
-                <LinePill line={row.line} />
-                <div className="track">
-                  <span style={{ width: `${(row.premium / maxLine) * 100}%` }} />
-                </div>
-                <b>{inrCompact(row.premium)}</b>
-              </div>
-            ))}
-          </div>
-        </section>
-        <section className="panel">
-          <header className="panel-head">
-            <h2>Agent book</h2>
-          </header>
-          <div className="bars">
-            {agents.map((row) => (
-              <div className="bar-row" key={row.agentId}>
-                <span className="agent-name">{row.name}</span>
-                <div className="track">
-                  <span style={{ width: `${(row.premium / maxAgent) * 100}%` }} />
-                </div>
-                <b>{inrCompact(row.premium)}</b>
-              </div>
-            ))}
-          </div>
-        </section>
-      </div>
-
       {allows(crm.user, 'users.manage') && crm.book.audits.length > 0 ? (
         <section className="panel">
           <header className="panel-head">
@@ -210,131 +130,145 @@ function OrgDesk() {
   )
 }
 
+const CLOSE_TARGET_DAYS = 30
+
+function claimAge(filed: string) {
+  return Math.max(0, -daysUntil(filed))
+}
+
 function ClaimsDesk() {
   const crm = useCrm()
-  const who = names(crm.data)
-  const open = crm.book.claims.filter((claim) => claimOpen(claim.status))
-  const reserve = open.reduce((sum, claim) => sum + claim.amount, 0)
-  const approved = crm.book.claims.filter((claim) => claim.status === 'Approved')
-  const settled = crm.book.claims.filter((claim) => claim.status === 'Settled')
+  const month = TODAY.slice(0, 7)
+  const claims = crm.book.claims
+  const fresh = claims.filter((claim) => claim.status === 'Initiated')
+  const docs = claims.filter((claim) => claim.status === 'Documents pending')
+  const review = claims.filter((claim) => claim.status === 'Under review' || claim.status === 'Submitted to insurer')
+  const overdue = claims.filter((claim) => claimOpen(claim.status) && claimAge(claim.filed) > 14)
+  const settledMonth = claims.filter((claim) => claim.status === 'Settled' && claim.filed.startsWith(month))
+  const openDocs = claims.filter((claim) => claimOpen(claim.status))
+  const received = openDocs.reduce((sum, claim) => sum + claim.docs.filter((doc) => doc.received).length, 0)
+  const expected = openDocs.reduce((sum, claim) => sum + claim.docs.length, 0)
+  const closed = claims.filter((claim) => claim.status === 'Settled' || claim.status === 'Rejected' || claim.status === 'Closed')
+  const onTime = closed.filter((claim) => claimAge(claim.filed) <= CLOSE_TARGET_DAYS)
+  const stages = [
+    { label: 'Registered', count: fresh.length },
+    { label: 'Documents', count: docs.length },
+    { label: 'Review', count: review.length },
+    { label: 'Decision', count: claims.filter((claim) => claim.status === 'Approved' || claim.status === 'Rejected').length },
+    { label: 'Settled', count: claims.filter((claim) => claim.status === 'Settled' || claim.status === 'Closed').length },
+  ]
+  const cards = [
+    { label: 'New claims', value: String(fresh.length), note: 'Just registered', view: 'claims' as const, preset: 'claims:new' },
+    { label: 'Documents pending', value: String(docs.length), note: 'Waiting on papers', view: 'customers' as const, preset: 'claims:docs' },
+    { label: 'Under review', value: String(review.length), note: 'With the insurer', view: 'claims' as const, preset: 'claims:review' },
+    { label: 'Overdue', value: String(overdue.length), note: 'Open more than 14 days', view: 'claims' as const, preset: 'claims:overdue' },
+    { label: 'Settled this month', value: String(settledMonth.length), note: 'Paid out this month', view: 'claims' as const, preset: 'claims:settled-month' },
+  ]
+  const docTone = targetTone(received, expected)
+  const closeTone: ProgressTone = closed.length === 0 ? 'none' : onTime.length === closed.length ? 'done' : 'late'
   return (
     <div className="stack">
       <p className="date-line">
         {greeting()}. {formatLong(TODAY)}.
       </p>
-      <section className="stats">
-        <article className="stat">
-          <span>Open files</span>
-          <strong>{open.length}</strong>
-          <em>Not settled or rejected</em>
-        </article>
-        <article className="stat">
-          <span>Reserve</span>
-          <strong>{inrCompact(reserve)}</strong>
-          <em>Estimated amount still open</em>
-        </article>
-        <article className="stat">
-          <span>Approved</span>
-          <strong>{approved.length}</strong>
-          <em>Waiting for settlement</em>
-        </article>
-        <article className="stat">
-          <span>Settled</span>
-          <strong>{settled.length}</strong>
-          <em>Closed with a paid amount</em>
-        </article>
+      <section className="stats five">
+        {cards.map((card) => (
+          <button key={card.label} type="button" className="stat" onClick={() => crm.openList(card.view, card.preset)}>
+            <span>{card.label}</span>
+            <strong>{card.value}</strong>
+            <em>{card.note}</em>
+          </button>
+        ))}
       </section>
       <section className="panel">
         <header className="panel-head">
-          <h2>Queue</h2>
-          <button type="button" className="btn ghost tiny" onClick={() => crm.setView('claims')}>
-            All claims
-          </button>
+          <h2>Progress</h2>
         </header>
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Claim</th>
-                <th>Customer</th>
-                <th>Loss</th>
-                <th>Status</th>
-                <th className="money">Estimate</th>
-              </tr>
-            </thead>
-            <tbody>
-              {open.map((claim) => (
-                <tr key={claim.id} onClick={() => crm.openFocus({ type: 'claim', id: claim.id })}>
-                  <td>{claim.number}</td>
-                  <td>{who.customer(claim.customerId)}</td>
-                  <td>{claim.peril}</td>
-                  <td>
-                    <Badge value={claim.status} />
-                  </td>
-                  <td className="money">{inr(claim.amount)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <ul className="bars">
+          <Meter label="Documents" done={received} goal={expected} text={`${received} of ${expected}`} tone={docTone} />
+          <Meter
+            label={`Closed in ${CLOSE_TARGET_DAYS} days`}
+            done={onTime.length}
+            goal={closed.length}
+            text={`${onTime.length} of ${closed.length}`}
+            tone={closeTone}
+          />
+        </ul>
+        <StepTrack
+          label="Claim stages"
+          steps={stages.map((stage) => {
+            const rejected = claims.filter((claim) => claim.status === 'Rejected').length
+            const approved = claims.filter((claim) => claim.status === 'Approved').length
+            const tone: ProgressTone =
+              stage.count === 0
+                ? 'none'
+                : stage.label === 'Settled'
+                  ? 'done'
+                  : stage.label === 'Decision' && rejected > 0 && approved === 0
+                    ? 'rejected'
+                    : 'progress'
+            return { id: stage.label, text: `${stage.label} · ${stage.count}`, tone }
+          })}
+        />
       </section>
+      <KycReview />
     </div>
   )
 }
 
 function SalesDesk() {
   const crm = useCrm()
-  const who = names(crm.data)
-  const openLeads = crm.book.leads.filter((lead) => lead.status !== 'Converted' && lead.status !== 'Lost')
-  const uncontacted = openLeads.filter((lead) => lead.status === 'New')
-  const late = openLeads.filter((lead) => lead.followUp && lead.followUp <= TODAY)
-  const lost = crm.book.leads.filter((lead) => lead.status === 'Lost')
+  const open = crm.book.leads.filter((lead) => lead.status !== 'Converted' && lead.status !== 'Lost')
+  const unassigned = open.filter((lead) => !lead.agentId)
+  const today = open.filter((lead) => lead.followUp === TODAY)
+  const allLeads = crm.book.leads.length
+  const converted = crm.book.leads.filter((lead) => lead.status === 'Converted').length
+  const conversion = allLeads > 0 ? Math.round((converted / allLeads) * 100) : 0
+  const sold = crm.book.policies
+    .filter((policy) => policy.status === 'Active')
+    .reduce((sum, policy) => sum + policy.premium, 0)
+  const agents = crm.data.agents.filter((agent) => agent.active)
+  const target = agents.reduce((sum, agent) => sum + agent.target, 0)
+  const atRisk = crm.book.policies.filter(
+    (policy) => policy.status === 'Active' && daysUntil(policy.end) >= 0 && daysUntil(policy.end) <= 7,
+  )
+  const cards = [
+    { label: 'Unassigned leads', value: String(unassigned.length), note: 'Waiting for an agent', view: 'leads' as const, preset: 'leads:unassigned' },
+    { label: 'Team calls today', value: String(today.length), note: 'Follow-ups booked for today', view: 'followups' as const, preset: 'pipeline:today' },
+    { label: 'Conversion rate', value: `${conversion}%`, note: `${converted} converted of ${allLeads} leads`, view: 'followups' as const, preset: 'pipeline:converted' },
+    { label: 'Team premium', value: inrCompact(sold), note: target ? `Target ${inrCompact(target)}` : 'In force', view: 'team' as const, preset: 'team:targets' },
+    { label: 'Renewals at risk', value: String(atRisk.length), note: 'Expiring within 7 days', view: 'renewals' as const, preset: 'renewals:risk' },
+  ]
+  const bars = [
+    { label: 'Team premium target', done: sold, goal: target, text: `${inrCompact(sold)} of ${inrCompact(target)}` },
+    ...agents.map((agent) => {
+      const premium = crm.book.policies
+        .filter((policy) => policy.agentId === agent.id && policy.status === 'Active')
+        .reduce((sum, policy) => sum + policy.premium, 0)
+      return { label: agent.name, done: premium, goal: agent.target, text: `${inrCompact(premium)} of ${inrCompact(agent.target)}` }
+    }),
+  ]
   return (
     <div className="stack">
       <p className="date-line">
         {greeting()}. {formatLong(TODAY)}.
       </p>
-      <section className="stats">
-        <article className="stat">
-          <span>Open leads</span>
-          <strong>{openLeads.length}</strong>
-          <em>Not converted or lost</em>
-        </article>
-        <article className="stat">
-          <span>Uncontacted</span>
-          <strong>{uncontacted.length}</strong>
-          <em>Still marked new</em>
-        </article>
-        <article className="stat">
-          <span>Follow-ups due</span>
-          <strong>{late.length}</strong>
-          <em>Due today or earlier</em>
-        </article>
-        <article className="stat">
-          <span>Lost</span>
-          <strong>{lost.length}</strong>
-          <em>Closed without a sale</em>
-        </article>
+      <section className="stats five">
+        {cards.map((card) => (
+          <button key={card.label} type="button" className="stat" onClick={() => crm.openList(card.view, card.preset)}>
+            <span>{card.label}</span>
+            <strong>{card.value}</strong>
+            <em>{card.note}</em>
+          </button>
+        ))}
       </section>
-      <Leaderboard data={crm.data} />
       <section className="panel">
         <header className="panel-head">
-          <h2>Needs a call</h2>
-          <button type="button" className="btn ghost tiny" onClick={() => crm.setView('leads')}>
-            All leads
-          </button>
+          <h2>Targets</h2>
         </header>
-        {late.length === 0 ? <p className="quiet">No overdue follow-ups.</p> : null}
-        <ul className="plain">
-          {late.map((lead) => (
-            <li key={lead.id}>
-              <button type="button" className="text-btn" onClick={() => crm.openFocus({ type: 'lead', id: lead.id })}>
-                {lead.name}
-              </button>
-              <small>
-                {who.agent(lead.agentId)} · {lead.line}
-              </small>
-            </li>
+        <ul className="bars">
+          {bars.map((bar) => (
+            <Meter key={bar.label} label={bar.label} done={bar.done} goal={bar.goal} text={bar.text} tone={targetTone(bar.done, bar.goal)} />
           ))}
         </ul>
       </section>
@@ -344,54 +278,60 @@ function SalesDesk() {
 
 function AgentDesk() {
   const crm = useCrm()
-  const followUps = crm.book.leads.filter(
-    (lead) => lead.followUp && lead.followUp <= TODAY && lead.status !== 'Converted' && lead.status !== 'Lost',
+  const open = crm.book.leads.filter((lead) => lead.status !== 'Converted' && lead.status !== 'Lost')
+  const toCall = open.filter((lead) => lead.followUp === TODAY || (lead.status === 'New' && !lead.followUp))
+  const followDue = open.filter((lead) => lead.followUp && lead.followUp <= TODAY)
+  const quotesWaiting = crm.book.quotations.filter((quote) => quote.status === 'Sent')
+  const renewals = crm.book.policies.filter(
+    (policy) => policy.status === 'Active' && daysUntil(policy.end) >= 0 && daysUntil(policy.end) <= 30,
   )
-  const pending = crm.book.proposals.filter((proposal) => proposal.status !== 'Policy issued' && proposal.status !== 'Rejected')
-  const renewals = crm.book.reminders.filter((reminder) => reminder.status === 'Open' && reminder.window === 7)
-  const commission = crm.book.commissions.reduce((sum, line) => sum + line.amount, 0)
+  const month = TODAY.slice(0, 7)
+  const sold = crm.book.payments
+    .filter((payment) => payment.status === 'Paid' && payment.paidOn?.startsWith(month))
+    .reduce((sum, payment) => sum + payment.amount, 0)
+  const agent = crm.data.agents.find((item) => item.id === crm.user.agentId)
+  const monthTarget = Math.round((agent?.target ?? 0) / 12)
+  const callsDone = crm.book.activities.filter(
+    (item) => item.kind === 'Call' && item.at.startsWith(TODAY) && item.agentId === crm.user.agentId,
+  ).length
+  const callTarget = Math.max(toCall.length, callsDone)
+  const followDone = followDue.filter((lead) =>
+    crm.book.activities.some((item) => item.entity === 'lead' && item.entityId === lead.id && item.at.startsWith(TODAY)),
+  ).length
+  const followLate = followDue.some(
+    (lead) => lead.followUp! < TODAY && !crm.book.activities.some((item) => item.entity === 'lead' && item.entityId === lead.id && item.at.startsWith(TODAY)),
+  )
+  const cards = [
+    { label: 'Leads to call today', value: String(toCall.length), note: 'New leads and callbacks booked for today', view: 'leads' as const, preset: 'leads:call-today' },
+    { label: 'Follow-ups due', value: String(followDue.length), note: 'Today and overdue', view: 'followups' as const, preset: 'followups:due' },
+    { label: 'Quotes awaiting reply', value: String(quotesWaiting.length), note: 'Sent, not yet accepted', view: 'quotes' as const, preset: 'quotes:sent' },
+    { label: 'Renewals in 30 days', value: String(renewals.length), note: 'Policies expiring inside a month', view: 'renewals' as const, preset: 'renewals:30' },
+    { label: 'Premium sold this month', value: inrCompact(sold), note: monthTarget ? `Of ${inrCompact(monthTarget)} this month` : 'This month', view: 'reports' as const, preset: 'payments:month' },
+  ]
+  const callTone = targetTone(callsDone, callTarget, callsDone < callTarget ? 'soon' : undefined)
+  const followTone = targetTone(followDone, followDue.length, followDone < followDue.length ? (followLate ? 'late' : 'soon') : undefined)
   return (
     <div className="stack">
       <p className="date-line">
         {greeting()}. {formatLong(TODAY)}.
       </p>
-      <section className="stats">
-        <article className="stat">
-          <span>My leads</span>
-          <strong>{crm.book.leads.filter((lead) => lead.status !== 'Converted' && lead.status !== 'Lost').length}</strong>
-          <em>Still open</em>
-        </article>
-        <article className="stat">
-          <span>Follow-ups</span>
-          <strong>{followUps.length}</strong>
-          <em>Due today or earlier</em>
-        </article>
-        <article className="stat">
-          <span>Proposals</span>
-          <strong>{pending.length}</strong>
-          <em>Waiting on policy operations or the insurer</em>
-        </article>
-        <article className="stat">
-          <span>Commission</span>
-          <strong>{inrCompact(commission)}</strong>
-          <em>Accrued, payable, and paid on your policies</em>
-        </article>
+      <section className="stats five">
+        {cards.map((card) => (
+          <button key={card.label} type="button" className="stat" onClick={() => crm.openList(card.view, card.preset)}>
+            <span>{card.label}</span>
+            <strong>{card.value}</strong>
+            <em>{card.note}</em>
+          </button>
+        ))}
       </section>
       <section className="panel">
         <header className="panel-head">
           <h2>Today</h2>
-          <span className="quiet">{renewals.length} policies inside 7 days</span>
         </header>
-        {followUps.length === 0 ? <p className="quiet">No follow-up is due.</p> : null}
-        <ul className="plain">
-          {followUps.map((lead) => (
-            <li key={lead.id}>
-              <button type="button" className="text-btn" onClick={() => crm.openFocus({ type: 'lead', id: lead.id })}>
-                {lead.name}
-              </button>
-              <small>{lead.line}</small>
-            </li>
-          ))}
+        <ul className="bars">
+          <Meter label="Calls today" done={callsDone} goal={callTarget} text={`${callsDone} of ${callTarget}`} tone={callTone} />
+          <Meter label="Follow-ups done" done={followDone} goal={followDue.length} text={`${followDone} of ${followDue.length}`} tone={followTone} />
+          <Meter label="Monthly premium target" done={sold} goal={monthTarget} text={`${inrCompact(sold)} of ${inrCompact(monthTarget)}`} tone={targetTone(sold, monthTarget)} />
         </ul>
       </section>
     </div>
@@ -408,27 +348,43 @@ function OpsDesk() {
         {greeting()}. {formatLong(TODAY)}.
       </p>
       <section className="stats">
-        <article className="stat">
-          <span>Open proposals</span>
-          <strong>{waiting.length}</strong>
-          <em>Not issued or rejected</em>
-        </article>
-        <article className="stat">
-          <span>Document check</span>
-          <strong>{waiting.filter((proposal) => proposal.status === 'Document check' || proposal.status === 'More information').length}</strong>
-          <em>Waiting on papers</em>
-        </article>
-        <article className="stat">
-          <span>With the insurer</span>
-          <strong>{waiting.filter((proposal) => proposal.status === 'Insurer review' || proposal.status === 'Submitted').length}</strong>
-          <em>The insurer decides the risk</em>
-        </article>
-        <article className="stat">
-          <span>Ready to record</span>
-          <strong>{waiting.filter((proposal) => proposal.status === 'Approved').length}</strong>
-          <em>Accepted, not yet a policy</em>
-        </article>
+        {[
+          { label: 'Open proposals', value: waiting.length, note: 'Not issued or rejected', preset: 'proposals:check' },
+          {
+            label: 'Document check',
+            value: waiting.filter((proposal) => proposal.status === 'Document check' || proposal.status === 'More information').length,
+            note: 'Waiting on papers',
+            preset: 'proposals:papers',
+          },
+          {
+            label: 'With the insurer',
+            value: waiting.filter((proposal) => proposal.status === 'Insurer review' || proposal.status === 'Submitted').length,
+            note: 'The insurer decides the risk',
+            preset: 'proposals:insurer',
+          },
+          {
+            label: 'Ready to record',
+            value: waiting.filter((proposal) => proposal.status === 'Approved').length,
+            note: 'Accepted, not yet a policy',
+            preset: 'proposals:approved',
+          },
+        ].map((card) => (
+          <button key={card.label} type="button" className="stat" onClick={() => crm.openList('proposals', card.preset)}>
+            <span>{card.label}</span>
+            <strong>{card.value}</strong>
+            <em>{card.note}</em>
+          </button>
+        ))}
       </section>
+      <StepTrack
+        label="Proposal stages"
+        steps={PROPOSAL_STATUSES.map((status) => {
+          const count = crm.book.proposals.filter((proposal) => proposal.status === status).length
+          const tone: ProgressTone =
+            count === 0 ? 'none' : status === 'Rejected' ? 'rejected' : status === 'Policy issued' ? 'done' : status === 'Approved' ? 'soon' : 'progress'
+          return { id: status, text: `${status} · ${count}`, tone }
+        })}
+      />
       <section className="panel">
         <header className="panel-head">
           <h2>Proposal queue</h2>
@@ -480,16 +436,16 @@ function SupportDesk() {
         {greeting()}. {formatLong(TODAY)}.
       </p>
       <section className="stats">
-        <article className="stat">
+        <button type="button" className="stat" onClick={() => crm.openList('tickets', 'tickets:open')}>
           <span>Open tickets</span>
           <strong>{open.length}</strong>
           <em>Not resolved</em>
-        </article>
-        <article className="stat">
+        </button>
+        <button type="button" className="stat" onClick={() => crm.openList('renewals', 'renewals:risk')}>
           <span>Renewal calls</span>
           <strong>{calls.length}</strong>
           <em>Policies inside 7 days</em>
-        </article>
+        </button>
       </section>
       <section className="panel">
         <header className="panel-head">

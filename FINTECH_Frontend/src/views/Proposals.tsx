@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { allows } from '../access.ts'
+import { allows, deskKind } from '../access.ts'
 import { formatDate, inr, matches } from '../format.ts'
 import { names } from '../names.ts'
 import { nextProposalStatuses } from '../rules.ts'
@@ -7,21 +7,55 @@ import { useCrm } from '../store.tsx'
 import type { ProposalStatus } from '../types.ts'
 import { PROPOSAL_STATUSES } from '../types.ts'
 import { Badge, Empty, StagePages, firstStage } from '../ui.tsx'
+import { AgentDeals } from './Quotes.tsx'
 
-const PROPOSAL_PAGES = PROPOSAL_STATUSES.map((id) => ({
-  id,
-  label: id === 'Insurer review' ? 'Approval pending' : id,
-}))
+type ProposalPage = 'check' | 'papers' | 'insurer' | ProposalStatus
+const PROPOSAL_PAGES: { id: ProposalPage; label: string }[] = [
+  { id: 'check', label: 'To check' },
+  { id: 'papers', label: 'Waiting on papers' },
+  { id: 'insurer', label: 'With the insurer' },
+  ...PROPOSAL_STATUSES.map((id) => ({
+    id,
+    label: id === 'Insurer review' ? 'Approval pending' : id,
+  })),
+]
+
+function proposalPage(preset: string | null): ProposalPage | null {
+  if (preset === 'proposals:check') return 'check'
+  if (preset === 'proposals:papers') return 'papers'
+  if (preset === 'proposals:insurer') return 'insurer'
+  if (preset === 'proposals:approved') return 'Approved'
+  return null
+}
+
+function onProposalPage(status: ProposalStatus, page: ProposalPage) {
+  if (page === 'check') return status !== 'Policy issued' && status !== 'Rejected'
+  if (page === 'papers') return status === 'Document check' || status === 'More information'
+  if (page === 'insurer') return status === 'Submitted' || status === 'Insurer review'
+  return status === page
+}
 
 export function Proposals() {
+  const crm = useCrm()
+  if (deskKind(crm.user) === 'agent') return <AgentDeals />
+  return <ProposalBook />
+}
+
+function ProposalBook() {
   const crm = useCrm()
   const who = names(crm.data)
   const canMove = allows(crm.user, 'proposals.manage')
   const [note, setNote] = useState('')
-  const count = (id: ProposalStatus) => crm.book.proposals.filter((proposal) => proposal.status === id).length
-  const [status, setStatus] = useState<ProposalStatus>(() => firstStage(PROPOSAL_PAGES, count))
+  const count = (id: ProposalPage) => crm.book.proposals.filter((proposal) => onProposalPage(proposal.status, id)).length
+  const [status, setStatus] = useState<ProposalPage>(
+    proposalPage(crm.preset) ??
+      firstStage(
+        PROPOSAL_PAGES.filter((item) => item.id !== 'check' && item.id !== 'papers' && item.id !== 'insurer'),
+        count,
+      ),
+  )
   const page = PROPOSAL_PAGES.find((item) => item.id === status)?.label ?? status
-  const rows = crm.book.proposals.filter((proposal) => proposal.status === status).filter((proposal) => {
+  const rows = crm.book.proposals.filter((proposal) => onProposalPage(proposal.status, status)).filter((proposal) => {
     const quote = crm.data.quotations.find((item) => item.id === proposal.quotationId)
     const person =
       (proposal.customerId ? who.customer(proposal.customerId) : '') ||
@@ -88,6 +122,24 @@ export function Proposals() {
                         </button>
                       ))
                     ) : null}
+                    {!canMove && proposal.status === 'Rejected' ? (
+                      <button
+                        type="button"
+                        className="btn tiny"
+                        onClick={() => crm.openModal({ type: 'quote', leadId: proposal.leadId, customerId: proposal.customerId })}
+                      >
+                        Offer another plan
+                      </button>
+                    ) : null}
+                    {!canMove && proposal.status === 'More information' ? (
+                      <button
+                        type="button"
+                        className="btn tiny"
+                        onClick={() => crm.setProposalStatus(proposal.id, 'Document check', 'Agent added the missing details.')}
+                      >
+                        Send to admin
+                      </button>
+                    ) : null}
                     {canMove && proposal.status === 'Approved' ? (
                       <button type="button" className="btn primary tiny" onClick={() => crm.setView('policies')}>
                         Record policy
@@ -107,7 +159,7 @@ export function Proposals() {
           <input value={note} onChange={(event) => setNote(event.target.value)} placeholder="What the insurer asked for" />
         </label>
       ) : (
-        <p className="quiet">You can see the proposal. Policy operations moves the status.</p>
+        <p className="quiet">If the insurer rejects a proposal, you are told here and can offer another plan.</p>
       )}
     </div>
   )

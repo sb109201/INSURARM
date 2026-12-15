@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
 import { allows } from './access.ts'
+import { TODAY, formatDate, inr } from './format.ts'
 import { readLeadFile } from './importFile.ts'
 import { names } from './names.ts'
 import { defaultSegment } from './rules.ts'
@@ -441,7 +442,7 @@ function PaymentForm({ quotationId }: { quotationId?: string }) {
   )
 }
 
-function ClaimForm({ policyId }: { policyId?: string }) {
+export function ClaimForm({ policyId }: { policyId?: string }) {
   const crm = useCrm()
   const who = names(crm.data)
   const policies = crm.book.policies.filter((policy) => policy.status === 'Active' || policy.status === 'Issued')
@@ -449,22 +450,38 @@ function ClaimForm({ policyId }: { policyId?: string }) {
   const [peril, setPeril] = useState('')
   const [amount, setAmount] = useState('')
   const [note, setNote] = useState('')
+  const [incident, setIncident] = useState(TODAY)
+  const [covered, setCovered] = useState(false)
+  const policy = crm.data.policies.find((item) => item.id === chosen)
+  const active = policy?.status === 'Active'
+  const inPeriod = Boolean(policy && incident >= policy.start && incident <= policy.end)
 
   function submit(event: FormEvent) {
     event.preventDefault()
-    crm.registerClaim({ policyId: chosen, peril, amount: Number(amount), note })
+    crm.registerClaim({ policyId: chosen, peril, amount: Number(amount), note, incident, covered })
   }
 
   return (
     <form className="stack" onSubmit={submit}>
       <Field label="Policy">
         <select value={chosen} onChange={(event) => setChosen(event.target.value)} disabled={Boolean(policyId)}>
-          {policies.map((policy) => (
-            <option key={policy.id} value={policy.id}>
-              {policy.number} · {who.customer(policy.customerId)}
+          {policies.map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.number} · {who.customer(item.customerId)}
             </option>
           ))}
         </select>
+      </Field>
+      {policy ? (
+        <p className="quiet">
+          {policy.status} · {policy.line} · {policy.cover}. In force {formatDate(policy.start)} to {formatDate(policy.end)}. Sum insured{' '}
+          {inr(policy.sumInsured)}.
+          {active ? '' : ' This policy is not active.'}
+          {inPeriod ? '' : ' The incident date is outside the policy period.'}
+        </p>
+      ) : null}
+      <Field label="Incident date">
+        <input type="date" value={incident} onChange={(event) => setIncident(event.target.value)} required />
       </Field>
       <Field label="Loss">
         <input value={peril} onChange={(event) => setPeril(event.target.value)} required />
@@ -472,6 +489,10 @@ function ClaimForm({ policyId }: { policyId?: string }) {
       <Field label="Estimated amount (₹)">
         <input type="number" min={1} value={amount} onChange={(event) => setAmount(event.target.value)} required />
       </Field>
+      <label className="check">
+        <input type="checkbox" checked={covered} onChange={(event) => setCovered(event.target.checked)} />
+        This incident is within the cover
+      </label>
       <Field label="Note for the file">
         <textarea value={note} onChange={(event) => setNote(event.target.value)} rows={3} />
       </Field>

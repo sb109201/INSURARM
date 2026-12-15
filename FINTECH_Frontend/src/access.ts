@@ -46,6 +46,7 @@ const GRANTS: Record<Role, readonly Permission[]> = {
     'claims.view',
     'payments.view',
     'commissions.view',
+    'renewals.log',
   ],
   Agent: [
     'leads.create',
@@ -63,7 +64,7 @@ const GRANTS: Record<Role, readonly Permission[]> = {
     'commissions.view',
     'renewals.log',
   ],
-  'Policy Operations': [
+  Operations: [
     'customers.view',
     'customers.edit',
     'kyc.verify',
@@ -75,14 +76,6 @@ const GRANTS: Record<Role, readonly Permission[]> = {
     'payments.view',
   ],
   'Claims Officer': ['customers.view', 'policies.view', 'claims.register', 'claims.review', 'claims.view'],
-  'Customer Support': [
-    'customers.view',
-    'policies.view',
-    'claims.view',
-    'payments.view',
-    'tickets.manage',
-    'renewals.log',
-  ],
 }
 
 export function allows(user: User, code: Permission) {
@@ -102,12 +95,10 @@ export function hintFor(user: User) {
       return 'Your team’s leads, follow-ups, and conversions.'
     case 'Agent':
       return 'Only the leads and customers assigned to you.'
-    case 'Policy Operations':
-      return 'Proposals and insurer tracking. The insurer decides the risk.'
+    case 'Operations':
+      return 'Proposal checks and policy recording. The insurer still decides the risk.'
     case 'Claims Officer':
-      return 'Claim files and the policies those files need.'
-    case 'Customer Support':
-      return 'Service tickets, and a limited view of the policy behind them.'
+      return 'KYC checks, claim files, and the policies those files need.'
     default:
       return 'Permissions follow the roles on this account.'
   }
@@ -135,7 +126,7 @@ export function canSee(view: View, user: User) {
     case 'quotes':
       return allows(user, 'quotes.manage') || allows(user, 'quotes.view')
     case 'proposals':
-      return allows(user, 'proposals.manage') || allows(user, 'proposals.submit')
+      return allows(user, 'proposals.manage') || allows(user, 'proposals.submit') || allows(user, 'leads.view_team')
     case 'policies':
       return allows(user, 'policies.view')
     case 'premiums':
@@ -143,9 +134,18 @@ export function canSee(view: View, user: User) {
     case 'claims':
       return allows(user, 'claims.view') || allows(user, 'claims.review') || allows(user, 'claims.register')
     case 'renewals':
-      return allows(user, 'renewals.log') || allows(user, 'policies.renew')
+      return allows(user, 'renewals.log') || allows(user, 'policies.renew') || allows(user, 'leads.view_team')
     case 'tickets':
       return allows(user, 'tickets.manage')
+    case 'followups':
+      return allows(user, 'leads.view_own') || allows(user, 'leads.view_team') || allows(user, 'leads.create')
+    case 'reports':
+      return (
+        allows(user, 'users.manage') ||
+        allows(user, 'leads.view_team') ||
+        allows(user, 'leads.view_own') ||
+        allows(user, 'claims.review')
+      )
     case 'team':
       return allows(user, 'users.manage') || allows(user, 'commissions.manage') || allows(user, 'leads.view_team')
     default:

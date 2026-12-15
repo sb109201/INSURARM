@@ -44,13 +44,22 @@ export function KycForm({ kind, id }: { kind: 'lead' | 'customer'; id: string })
         <p className="quiet">Pyro Insurance</p>
         <h1>KYC for {person.name}</h1>
         <p>Upload one government ID. Aadhaar is not collected. Only the document name is kept on this desk.</p>
+        {person.kyc === 'Rejected' || person.kyc === 'On hold' ? (
+          <p>
+            Your KYC was {person.kyc === 'Rejected' ? 'rejected' : 'put on hold'}.
+            {person.kycReason ? ` ${person.kycReason}.` : ''} Please submit the form again.
+          </p>
+        ) : null}
+        {person.kyc === 'Submitted' && !done ? (
+          <p className="quiet">This form is with the claims officer. You can replace the document.</p>
+        ) : null}
         {person.govId ? (
           <p className="quiet">
             Already received: {person.govId.kind} · {person.govId.fileName}. You can replace it.
           </p>
         ) : null}
         {done ? (
-          <p>Received. {person.name}’s {idKind} is on the Pyro desk.</p>
+          <p>Received. The claims officer will check {person.name}’s {idKind}.</p>
         ) : (
           <>
             <Field label="Government ID">

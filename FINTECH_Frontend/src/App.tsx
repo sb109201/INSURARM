@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { KycForm } from './KycForm.tsx'
+import { QuoteAccept } from './QuoteAccept.tsx'
 import { allows, canSee, deskKind, hintFor } from './access.ts'
 import { Assistant } from './Assistant.tsx'
 import { Drawers } from './drawers.tsx'
@@ -10,15 +11,21 @@ import { claimOpen } from './rules.ts'
 import { useCrm, CrmProvider } from './store.tsx'
 import type { View } from './types.ts'
 import { ROLES } from './types.ts'
+import { AdminPolicies, AdminProposals, AllRecords, Employees, LeadRules, PaymentsCommissions, Settings } from './views/AdminWork.tsx'
+import { Assign } from './views/Assign.tsx'
+import { ClaimsQueue, ClaimsReport, PendingDocs, RegisterClaim } from './views/ClaimWork.tsx'
 import { Claims } from './views/Claims.tsx'
 import { Customers } from './views/Customers.tsx'
 import { Desk } from './views/Desk.tsx'
 import { Leads } from './views/Leads.tsx'
+import { Pipeline } from './views/Pipeline.tsx'
 import { Policies } from './views/Policies.tsx'
 import { Premiums } from './views/Premiums.tsx'
 import { Proposals } from './views/Proposals.tsx'
 import { Quotes } from './views/Quotes.tsx'
+import { FollowUps } from './views/FollowUps.tsx'
 import { Renewals } from './views/Renewals.tsx'
+import { Reports } from './views/Reports.tsx'
 import { Team } from './views/Team.tsx'
 import { Tickets } from './views/Tickets.tsx'
 
@@ -34,15 +41,55 @@ const SECTIONS: { id: View; label: string }[] = [
   { id: 'claims', label: 'Claims' },
   { id: 'tickets', label: 'Tickets' },
   { id: 'team', label: 'Team' },
+  { id: 'followups', label: 'Follow-ups' },
+  { id: 'reports', label: 'Reports' },
 ]
 
-const NAV: { id: string; label: string; views: View[] }[] = [
-  { id: 'desk', label: 'Dashboard', views: ['desk'] },
-  { id: 'sales', label: 'Sales', views: ['leads', 'quotes', 'proposals'] },
-  { id: 'book', label: 'Book', views: ['customers', 'policies', 'renewals', 'premiums'] },
-  { id: 'service', label: 'Service', views: ['claims', 'tickets'] },
-  { id: 'team', label: 'Team', views: ['team'] },
-]
+const WORKSPACES: Record<ReturnType<typeof deskKind>, { id: string; label: string; views: View[] }[]> = {
+  org: [
+    { id: 'desk', label: 'Dashboard', views: ['desk'] },
+    { id: 'proposals', label: 'Proposals to Check', views: ['proposals'] },
+    { id: 'policies', label: 'Policies', views: ['policies'] },
+    { id: 'finance', label: 'Payments & Commissions', views: ['premiums'] },
+    { id: 'people', label: 'Employees & Roles', views: ['team'] },
+    { id: 'rules', label: 'Lead Sources & Rules', views: ['customers'] },
+    { id: 'records', label: 'All Records', views: ['leads'] },
+    { id: 'reports', label: 'Reports', views: ['reports'] },
+    { id: 'settings', label: 'Settings', views: ['quotes'] },
+  ],
+  sales: [
+    { id: 'desk', label: 'Team Dashboard', views: ['desk'] },
+    { id: 'assign', label: 'Lead Assignment', views: ['leads'] },
+    { id: 'pipeline', label: 'Team Pipeline', views: ['followups'] },
+    { id: 'performance', label: 'Agent Performance', views: ['team'] },
+    { id: 'renewals', label: 'Team Renewals', views: ['renewals'] },
+  ],
+  agent: [
+    { id: 'desk', label: 'Dashboard', views: ['desk'] },
+    { id: 'leads', label: 'My Leads', views: ['leads'] },
+    { id: 'followups', label: 'Follow-ups', views: ['followups'] },
+    { id: 'customers', label: 'My Customers', views: ['customers'] },
+    { id: 'deals', label: 'Quotes & Proposals', views: ['quotes'] },
+    { id: 'renewals', label: 'Renewals', views: ['renewals'] },
+    { id: 'performance', label: 'My Performance', views: ['reports'] },
+  ],
+  ops: [
+    { id: 'desk', label: 'Dashboard', views: ['desk'] },
+    { id: 'queue', label: 'Queue', views: ['proposals', 'customers'] },
+    { id: 'policies', label: 'Policies', views: ['policies'] },
+  ],
+  claims: [
+    { id: 'desk', label: 'Dashboard', views: ['desk'] },
+    { id: 'queue', label: 'Claims Queue', views: ['claims'] },
+    { id: 'register', label: 'Register Claim', views: ['policies'] },
+    { id: 'docs', label: 'Pending Documents', views: ['customers'] },
+    { id: 'report', label: 'Claims Report', views: ['reports'] },
+  ],
+  support: [
+    { id: 'desk', label: 'Dashboard', views: ['desk'] },
+    { id: 'service', label: 'Service', views: ['tickets'] },
+  ],
+}
 
 function sectionLabel(view: View) {
   return SECTIONS.find((item) => item.id === view)?.label ?? view
@@ -93,6 +140,14 @@ const COPY: Record<View, { title: string; lede: string }> = {
     title: 'Team',
     lede: 'Team leaderboard against the premium target. A team under 75% emails the sales manager.',
   },
+  followups: {
+    title: 'Follow-ups',
+    lede: 'Every open lead that already has a date to call back.',
+  },
+  reports: {
+    title: 'Reports',
+    lede: 'Premium, persistency, and agent performance from the book you can see.',
+  },
 }
 
 const DESK_COPY: Record<ReturnType<typeof deskKind>, { title: string; lede: string }> = {
@@ -142,18 +197,153 @@ function useHash() {
 
 function Gate() {
   const hash = useHash()
-  const match = /^#kyc\/(lead|customer)\/([A-Za-z0-9_]+)$/.exec(hash)
-  if (match) return <KycForm kind={match[1] === 'customer' ? 'customer' : 'lead'} id={match[2]} />
+  const kyc = /^#kyc\/(lead|customer)\/([A-Za-z0-9_]+)$/.exec(hash)
+  if (kyc) return <KycForm kind={kyc[1] === 'customer' ? 'customer' : 'lead'} id={kyc[2]} />
+  const quote = /^#quote\/(lead|customer)\/([A-Za-z0-9_]+)$/.exec(hash)
+  if (quote) return <QuoteAccept kind={quote[1] === 'customer' ? 'customer' : 'lead'} id={quote[2]} />
   return <Shell />
+}
+
+function rolePageCopy(kind: ReturnType<typeof deskKind>, view: View) {
+  if (kind === 'org') {
+    const pages: Partial<Record<View, { title: string; lede: string }>> = {
+      desk: {
+        title: 'Dashboard',
+        lede: 'Leads, policies, premium collected, open claims, renewals due, and proposals waiting for a check.',
+      },
+      proposals: {
+        title: 'Proposals to Check',
+        lede: 'Customer, agent, insurer, and the papers on file. Missing papers go back to the agent.',
+      },
+      policies: {
+        title: 'Policies',
+        lede: 'Policy number, cover dates, premium, and status.',
+      },
+      leads: {
+        title: 'All Records',
+        lede: 'Search leads, customers, policies, and claims.',
+      },
+      team: {
+        title: 'Employees & Roles',
+        lede: 'Name, role, manager, open leads, and when they were last active.',
+      },
+      customers: {
+        title: 'Lead Sources & Rules',
+        lede: 'Leads and conversion by source. Round robin skips a source that is off or set to manual.',
+      },
+      premiums: {
+        title: 'Payments & Commissions',
+        lede: 'Premium paid, and the commission still due or already received.',
+      },
+      reports: {
+        title: 'Reports',
+        lede: 'Premium by agent, product line, and insurer.',
+      },
+      quotes: {
+        title: 'Settings',
+        lede: 'Insurers, products, and when renewal reminders are raised.',
+      },
+    }
+    return pages[view] ?? null
+  }
+  if (kind === 'sales') {
+    const pages: Partial<Record<View, { title: string; lede: string }>> = {
+      desk: {
+        title: 'Team Dashboard',
+        lede: 'Unassigned leads, today’s calls, conversion, team premium, and renewals at risk.',
+      },
+      leads: {
+        title: 'Lead Assignment',
+        lede: 'Unassigned leads, a bulk assign, and moving a lead from one agent to another.',
+      },
+      followups: {
+        title: 'Team Pipeline',
+        lede: 'Every team lead by stage. Stuck leads are flagged.',
+      },
+      team: {
+        title: 'Agent Performance',
+        lede: 'Calls, conversions, and premium against each agent’s target.',
+      },
+      renewals: {
+        title: 'Team Renewals',
+        lede: 'Inside 7 days the customer has a reminder and the policy is at risk.',
+      },
+    }
+    return pages[view] ?? null
+  }
+  if (kind === 'claims') {
+    const pages: Partial<Record<View, { title: string; lede: string }>> = {
+      desk: {
+        title: 'Dashboard',
+        lede: 'New files, documents still out, reviews, overdue claims, and what settled this month.',
+      },
+      claims: {
+        title: 'Claims Queue',
+        lede: 'Every claim, with the papers received and how long it has been open.',
+      },
+      policies: {
+        title: 'Register Claim',
+        lede: 'Find the policy, then enter the incident.',
+      },
+      customers: {
+        title: 'Pending Documents',
+        lede: 'Missing papers, how long they have been waiting, and the last reminder.',
+      },
+      reports: {
+        title: 'Claims Report',
+        lede: 'Claims, decisions, and amount settled by insurer.',
+      },
+    }
+    return pages[view] ?? null
+  }
+  if (kind !== 'agent') return null
+  const pages: Partial<Record<View, { title: string; lede: string }>> = {
+    desk: {
+      title: 'Dashboard',
+      lede: 'Who to call, quotes waiting, renewals inside 30 days, and premium sold this month.',
+    },
+    leads: {
+      title: 'My Leads',
+      lede: 'Call, then choose Interested, Call later, Not connected, or Not interested. Five missed tries send it back to the manager.',
+    },
+    followups: {
+      title: 'Follow-ups',
+      lede: 'Today’s callbacks, overdue dates, and leads you snoozed.',
+    },
+    customers: {
+      title: 'My Customers',
+      lede: 'Profile, KYC, family, and the policies already on your book.',
+    },
+    quotes: {
+      title: 'Quotes & Proposals',
+      lede: 'Compare plans, send a quote, and track the proposal.',
+    },
+    proposals: {
+      title: 'Quotes & Proposals',
+      lede: 'Compare plans, send a quote, and track the proposal.',
+    },
+    renewals: {
+      title: 'Renewals',
+      lede: 'A task at 30 days, a call and quote at 15, and a customer reminder at 7. Then renewed, or lost with a reason.',
+    },
+    reports: {
+      title: 'My Performance',
+      lede: 'Calls, conversions, and premium sold against your target.',
+    },
+  }
+  return pages[view] ?? null
 }
 
 function Shell() {
   const crm = useCrm()
-  const copy = crm.view === 'desk' ? DESK_COPY[deskKind(crm.user)] : COPY[crm.view]
-  const items = NAV.map((item) => ({
-    ...item,
-    views: item.views.filter((view) => canSee(view, crm.user)),
-  })).filter((item) => item.views.length > 0)
+  const kind = deskKind(crm.user)
+  const copy = rolePageCopy(kind, crm.view) ?? (crm.view === 'desk' ? DESK_COPY[kind] : COPY[crm.view])
+  const items = WORKSPACES[kind]
+    .map((item) => ({
+      ...item,
+      views: item.views.filter((view) => canSee(view, crm.user)),
+    }))
+    .filter((item) => item.views.length > 0)
   const group = items.find((item) => item.views.includes(crm.view))
   const tabs = group && group.views.length > 1 ? group.views : []
 
@@ -166,7 +356,15 @@ function Shell() {
       <aside className="sidebar">
         <div className="brand">
           <span className="mark" aria-hidden="true">
-            P
+            <svg viewBox="0 0 24 24">
+              <path
+                d="M12 3 5 6v6c0 4.2 2.8 7.2 7 8.5 4.2-1.3 7-4.3 7-8.5V6l-7-3Z"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+              />
+              <path d="M8.5 12.2 11 14.5 15.5 9.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+            </svg>
           </span>
           <div>
             <strong>Pyro</strong>
@@ -196,7 +394,10 @@ function Shell() {
               type="button"
               className={group?.id === item.id ? 'nav-btn on' : 'nav-btn'}
               aria-current={group?.id === item.id ? 'page' : undefined}
-              onClick={() => crm.setView(item.views[0] ?? 'desk')}
+              onClick={() => {
+                crm.closeFocus()
+                crm.setView(item.views[0] ?? 'desk')
+              }}
             >
               {item.label}
               <NavCount views={item.views} />
@@ -230,22 +431,20 @@ function Shell() {
           </div>
         </header>
         {tabs.length > 0 ? (
-          <div className="filters page-tabs" role="tablist" aria-label={group?.label}>
-            {tabs.map((view) => (
-              <button
-                key={view}
-                type="button"
-                role="tab"
-                aria-selected={crm.view === view}
-                className={crm.view === view ? 'seg on' : 'seg'}
-                onClick={() => crm.setView(view)}
-              >
-                {sectionLabel(view)}
-              </button>
-            ))}
+          <div className="filters">
+            <label className="filter-line">
+              <span>{group?.label}</span>
+              <select className="filter-select" value={crm.view} onChange={(event) => crm.setView(event.target.value as View)}>
+                {tabs.map((view) => (
+                  <option key={view} value={view}>
+                    {sectionLabel(view)}
+                  </option>
+                ))}
+              </select>
+            </label>
           </div>
         ) : null}
-        <View />
+        <View key={crm.preset ?? 'full'} />
       </main>
       {crm.modal ? <Forms /> : crm.focus ? <Drawers /> : null}
       {crm.toast ? (
@@ -327,6 +526,9 @@ function countFor(view: View, book: ReturnType<typeof useCrm>['book']) {
     ).size
   }
   if (view === 'leads') {
+    return book.leads.filter((lead) => !lead.agentId && lead.status !== 'Converted' && lead.status !== 'Lost').length
+  }
+  if (view === 'followups') {
     return book.leads.filter(
       (lead) => lead.followUp && lead.followUp <= TODAY && lead.status !== 'Converted' && lead.status !== 'Lost',
     ).length
@@ -346,6 +548,11 @@ function HeaderActions() {
   if (crm.view === 'leads' && allows(crm.user, 'leads.create')) {
     return (
       <>
+        {allows(crm.user, 'leads.assign') ? (
+          <button type="button" className="btn ghost" onClick={() => crm.distributeLeads()}>
+            Distribute
+          </button>
+        ) : null}
         <button type="button" className="btn ghost" onClick={() => crm.openModal({ type: 'import' })}>
           Import
         </button>
@@ -355,7 +562,7 @@ function HeaderActions() {
       </>
     )
   }
-  if (crm.view === 'quotes' && allows(crm.user, 'quotes.manage')) {
+  if (crm.view === 'quotes' && allows(crm.user, 'quotes.manage') && deskKind(crm.user) !== 'org') {
     return (
       <button type="button" className="btn primary" onClick={() => crm.openModal({ type: 'quote' })}>
         New quotation
@@ -399,24 +606,33 @@ function View() {
     case 'desk':
       return <Desk />
     case 'leads':
+      if (deskKind(crm.user) === 'sales') return <Assign />
+      if (deskKind(crm.user) === 'org') return <AllRecords />
       return <Leads />
     case 'customers':
+      if (deskKind(crm.user) === 'claims') return <PendingDocs />
+      if (deskKind(crm.user) === 'org') return <LeadRules />
       return <Customers />
     case 'quotes':
-      return <Quotes />
+      return deskKind(crm.user) === 'org' ? <Settings /> : <Quotes />
     case 'proposals':
-      return <Proposals />
+      return deskKind(crm.user) === 'org' ? <AdminProposals /> : <Proposals />
     case 'policies':
-      return <Policies />
+      if (deskKind(crm.user) === 'claims') return <RegisterClaim />
+      return deskKind(crm.user) === 'org' ? <AdminPolicies /> : <Policies />
     case 'premiums':
-      return <Premiums />
+      return deskKind(crm.user) === 'org' ? <PaymentsCommissions /> : <Premiums />
     case 'claims':
-      return <Claims />
+      return deskKind(crm.user) === 'claims' ? <ClaimsQueue /> : <Claims />
     case 'renewals':
       return <Renewals />
     case 'tickets':
       return <Tickets />
     case 'team':
-      return <Team />
+      return deskKind(crm.user) === 'org' ? <Employees /> : <Team />
+    case 'followups':
+      return deskKind(crm.user) === 'sales' ? <Pipeline /> : <FollowUps />
+    case 'reports':
+      return deskKind(crm.user) === 'claims' ? <ClaimsReport /> : <Reports />
   }
 }

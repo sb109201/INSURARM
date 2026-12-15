@@ -1,24 +1,34 @@
 import { useState } from 'react'
 import { formatDate, inr, matches } from '../format.ts'
 import { names } from '../names.ts'
+import { claimOpen } from '../rules.ts'
 import { useCrm } from '../store.tsx'
 import type { ClaimStatus } from '../types.ts'
 import { CLAIM_STATUSES } from '../types.ts'
 import { Badge, Empty, StagePages, firstStage } from '../ui.tsx'
 
-const CLAIM_PAGES = CLAIM_STATUSES.map((id) => ({
-  id,
-  label: id === 'Under review' ? 'Approval pending' : id,
-}))
+type ClaimPage = 'Open' | ClaimStatus
+const CLAIM_PAGES: { id: ClaimPage; label: string }[] = [
+  { id: 'Open', label: 'Open' },
+  ...CLAIM_STATUSES.map((id) => ({
+    id,
+    label: id === 'Under review' ? 'Approval pending' : id,
+  })),
+]
 
 export function Claims() {
   const crm = useCrm()
   const who = names(crm.data)
-  const count = (id: ClaimStatus) => crm.book.claims.filter((claim) => claim.status === id).length
-  const [status, setStatus] = useState<ClaimStatus>(() => firstStage(CLAIM_PAGES, count))
+  const count = (id: ClaimPage) =>
+    id === 'Open'
+      ? crm.book.claims.filter((claim) => claimOpen(claim.status)).length
+      : crm.book.claims.filter((claim) => claim.status === id).length
+  const [status, setStatus] = useState<ClaimPage>(
+    crm.preset === 'claims:open' ? 'Open' : firstStage(CLAIM_PAGES.filter((item) => item.id !== 'Open'), count),
+  )
   const page = CLAIM_PAGES.find((item) => item.id === status)?.label ?? status
   const rows = crm.book.claims
-    .filter((claim) => claim.status === status)
+    .filter((claim) => (status === 'Open' ? claimOpen(claim.status) : claim.status === status))
     .filter((claim) => matches(crm.query, [claim.number, claim.peril, claim.status, who.customer(claim.customerId)]))
 
   return (

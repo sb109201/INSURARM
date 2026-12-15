@@ -104,16 +104,19 @@ export function Policies() {
       ) : null}
 
       <div className="filters">
-        <button type="button" className={line === 'All' ? 'seg on' : 'seg'} onClick={() => setLine('All')}>
-          All lines
-        </button>
-        {LINES.map((item) => (
-          <button key={item} type="button" className={line === item ? 'seg on' : 'seg'} onClick={() => setLine(item)}>
-            {item}
-          </button>
-        ))}
+        <label className="filter-line">
+          <span>Line</span>
+          <select className="filter-select" value={line} onChange={(event) => setLine(event.target.value as 'All' | Line)}>
+            <option value="All">All lines</option>
+            {LINES.map((item) => (
+              <option key={item} value={item}>
+                {item}
+              </option>
+            ))}
+          </select>
+        </label>
+        <StagePages label="Policy stage" stages={POLICY_PAGES} value={status} onChange={setStatus} count={count} />
       </div>
-      <StagePages label="Policy stage" stages={POLICY_PAGES} value={status} onChange={setStatus} count={count} />
 
       {rows.length === 0 ? (
         <Empty title={`No policies on ${status}`}>This page only shows that stage.</Empty>
@@ -143,7 +146,10 @@ export function Policies() {
                       <strong>{policy.number}</strong>
                       <small>{policy.cover}</small>
                     </td>
-                    <td>{who.customer(policy.customerId)}</td>
+                    <td>
+                      {who.customer(policy.customerId)}
+                      {policy.nominee ? <small>Nominee {policy.nominee.name}</small> : null}
+                    </td>
                     <td>
                       <LinePill line={policy.line} />
                       <small>{who.insurer(policy.insurerId)}</small>

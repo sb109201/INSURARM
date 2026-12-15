@@ -6,16 +6,23 @@ import type { TicketStatus } from '../types.ts'
 import { TICKET_STATUSES } from '../types.ts'
 import { Empty, StagePages, TaskProgress, firstStage } from '../ui.tsx'
 
-const TICKET_PAGES = TICKET_STATUSES.map((id) => ({ id, label: id }))
+type TicketPage = 'Open' | TicketStatus
+const TICKET_PAGES: { id: TicketPage; label: string }[] = [
+  { id: 'Open', label: 'Open' },
+  ...TICKET_STATUSES.map((id) => ({ id, label: id })),
+]
 
 export function Tickets() {
   const crm = useCrm()
   const who = names(crm.data)
   const [note, setNote] = useState('')
-  const count = (id: TicketStatus) => crm.book.tickets.filter((ticket) => ticket.status === id).length
-  const [status, setStatus] = useState<TicketStatus>(() => firstStage(TICKET_PAGES, count))
+  const count = (id: TicketPage) =>
+    id === 'Open'
+      ? crm.book.tickets.filter((ticket) => ticket.status !== 'Resolved').length
+      : crm.book.tickets.filter((ticket) => ticket.status === id).length
+  const [status, setStatus] = useState<TicketPage>(crm.preset === 'tickets:open' ? 'Open' : firstStage(TICKET_PAGES, count))
   const rows = crm.book.tickets
-    .filter((ticket) => ticket.status === status)
+    .filter((ticket) => (status === 'Open' ? ticket.status !== 'Resolved' : ticket.status === status))
     .filter((ticket) =>
       matches(crm.query, [ticket.number, ticket.subject, ticket.kind, ticket.status, who.customer(ticket.customerId), ticket.department]),
     )

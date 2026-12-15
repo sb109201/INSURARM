@@ -1,0 +1,566 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum OrgStatus {
+  active
+  suspended
+}
+
+enum SubscriptionStatus {
+  trialing
+  active
+  past_due
+  canceled
+}
+
+enum UserStatus {
+  invited
+  active
+  disabled
+}
+
+enum AccessScope {
+  own
+  assigned
+  team
+  organization
+  platform
+}
+
+enum LeadStatus {
+  new_lead
+  contacted
+  requirement_captured
+  quotation_sent
+  proposal_submitted
+  converted
+  lost
+}
+
+enum ProposalStatus {
+  submitted
+  document_verification
+  insurer_review
+  additional_information_required
+  approved
+  rejected
+  policy_issued
+}
+
+enum PolicyStatus {
+  active
+  lapsed
+  cancelled
+  expired
+}
+
+enum ClaimStatus {
+  initiated
+  documents_pending
+  submitted_to_insurer
+  under_review
+  approved
+  rejected
+  settled
+  closed
+}
+
+enum PaymentKind {
+  premium
+  refund
+}
+
+enum PaymentStatus {
+  pending
+  collected
+  failed
+  refunded
+  reconciled
+}
+
+enum CommissionStatus {
+  eligible
+  payable
+  received
+  paid
+}
+
+enum TicketStatus {
+  open
+  assigned
+  in_progress
+  resolved
+  closed
+}
+
+enum DocumentKind {
+  kyc
+  policy_schedule
+  claim_support
+  endorsement
+  other
+}
+
+model Organization {
+  id                 String             @id @default(uuid()) @db.Uuid
+  name               String
+  slug               String             @unique
+  status             OrgStatus          @default(active)
+  subscriptionStatus SubscriptionStatus @default(trialing)
+  subscriptionPlan   String             @default("starter")
+  settings           Json               @default("{}")
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+  users              User[]
+  roles              Role[]
+  teams              Team[]
+  leads              Lead[]
+  customers          Customer[]
+  quotations         Quotation[]
+  proposals          Proposal[]
+  policies           Policy[]
+  claims             Claim[]
+  payments           Payment[]
+  commissions        Commission[]
+  tickets            Ticket[]
+  documents          Document[]
+  products           InsuranceProduct[]
+  auditLogs          AuditLog[]
+  notifications      Notification[]
+  integrations       Integration[]
+  salesTargets       SalesTarget[]
+}
+
+model User {
+  id              String       @id @default(uuid()) @db.Uuid
+  organizationId  String?      @db.Uuid
+  organization    Organization? @relation(fields: [organizationId], references: [id])
+  email           String       @unique
+  passwordHash    String
+  name            String
+  phone           String?
+  status          UserStatus   @default(active)
+  customerId      String?      @unique @db.Uuid
+  customer        Customer?    @relation("PortalAccount", fields: [customerId], references: [id])
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+  userRoles       UserRole[]
+  teamMemberships TeamMember[]
+  managedTeams    Team[]       @relation("TeamManager")
+  leadsAssigned   Lead[]       @relation("LeadAssignee")
+  leadsCreated    Lead[]       @relation("LeadCreator")
+  customersOwned  Customer[]   @relation("CustomerOwner")
+  quotations      Quotation[]  @relation("QuotationAgent")
+  proposals       Proposal[]   @relation("ProposalAgent")
+  proposalsAssigned Proposal[] @relation("ProposalAssignee")
+  policiesSold    Policy[]     @relation("PolicyAgent")
+  claimsAssigned  Claim[]      @relation("ClaimOfficer")
+  claimsAsAgent   Claim[]      @relation("ClaimAgent")
+  paymentsRecorded Payment[]   @relation("PaymentAgent")
+  commissions     Commission[] @relation("CommissionAgent")
+  ticketsAssigned Ticket[]     @relation("TicketAssignee")
+  ticketsOpened   Ticket[]     @relation("TicketOpener")
+  ticketsAsAgent  Ticket[]     @relation("TicketAgent")
+  notifications   Notification[]
+  auditLogs       AuditLog[]   @relation("AuditActor")
+
+  @@index([organizationId])
+}
+
+model Team {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  name           String
+  managerId      String?      @db.Uuid
+  manager        User?        @relation("TeamManager", fields: [managerId], references: [id])
+  createdAt      DateTime     @default(now())
+  members        TeamMember[]
+  leads          Lead[]
+  customers      Customer[]
+  policies       Policy[]
+  targets        SalesTarget[]
+
+  @@unique([organizationId, name])
+}
+
+model TeamMember {
+  teamId String @db.Uuid
+  userId String @db.Uuid
+  team   Team   @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([teamId, userId])
+}
+
+model Role {
+  id              String           @id @default(uuid()) @db.Uuid
+  organizationId  String?          @db.Uuid
+  organization    Organization?    @relation(fields: [organizationId], references: [id])
+  key             String
+  name            String
+  description     String
+  isTemplate      Boolean          @default(false)
+  rolePermissions RolePermission[]
+  userRoles       UserRole[]
+  fieldPolicies   FieldPolicy[]
+
+  @@index([organizationId])
+}
+
+model Permission {
+  id              String           @id @default(uuid()) @db.Uuid
+  code            String           @unique
+  resource        String
+  action          String
+  audience        String
+  description     String
+  rolePermissions RolePermission[]
+}
+
+model RolePermission {
+  id           String      @id @default(uuid()) @db.Uuid
+  roleId       String      @db.Uuid
+  permissionId String      @db.Uuid
+  scope        AccessScope
+  role         Role        @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission  @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, permissionId])
+}
+
+model UserRole {
+  userId String @db.Uuid
+  roleId String @db.Uuid
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role   Role   @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([userId, roleId])
+}
+
+model FieldPolicy {
+  id       String @id @default(uuid()) @db.Uuid
+  roleId   String @db.Uuid
+  role     Role   @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  resource String
+  field    String
+
+  @@unique([roleId, resource, field])
+}
+
+model AuditLog {
+  id             String        @id @default(uuid()) @db.Uuid
+  organizationId String?       @db.Uuid
+  organization   Organization? @relation(fields: [organizationId], references: [id])
+  actorId        String?       @db.Uuid
+  actor          User?         @relation("AuditActor", fields: [actorId], references: [id])
+  action         String
+  resource       String
+  resourceId     String?
+  metadata       Json          @default("{}")
+  createdAt      DateTime      @default(now())
+
+  @@index([organizationId, createdAt])
+}
+
+model Notification {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  userId         String       @db.Uuid
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type           String
+  title          String
+  body           String
+  readAt         DateTime?
+  createdAt      DateTime     @default(now())
+
+  @@index([userId, readAt])
+}
+
+model InsuranceProduct {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  insurerName    String
+  productName    String
+  category       String
+  active         Boolean      @default(true)
+  createdAt      DateTime     @default(now())
+
+  @@unique([organizationId, insurerName, productName])
+}
+
+model Integration {
+  id             String        @id @default(uuid()) @db.Uuid
+  organizationId String?       @db.Uuid
+  organization   Organization? @relation(fields: [organizationId], references: [id])
+  provider       String
+  status         String
+  configRef      String?
+  createdAt      DateTime      @default(now())
+}
+
+model Lead {
+  id              String       @id @default(uuid()) @db.Uuid
+  organizationId  String       @db.Uuid
+  organization    Organization @relation(fields: [organizationId], references: [id])
+  assignedToId    String?      @db.Uuid
+  assignedTo      User?        @relation("LeadAssignee", fields: [assignedToId], references: [id])
+  createdById     String       @db.Uuid
+  createdBy       User         @relation("LeadCreator", fields: [createdById], references: [id])
+  teamId          String?      @db.Uuid
+  team            Team?        @relation(fields: [teamId], references: [id])
+  name            String
+  phone           String?
+  email           String?
+  source          String?
+  productInterest String?
+  status          LeadStatus   @default(new_lead)
+  followUpOn      DateTime?
+  lostReason      String?
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+  quotations      Quotation[]
+
+  @@index([organizationId, status])
+  @@index([assignedToId])
+}
+
+model Customer {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  ownerId        String?      @db.Uuid
+  owner          User?        @relation("CustomerOwner", fields: [ownerId], references: [id])
+  teamId         String?      @db.Uuid
+  team           Team?        @relation(fields: [teamId], references: [id])
+  customerCode   String
+  name           String
+  phone          String?
+  email          String?
+  address        String?
+  nomineeName    String?
+  kycStatus      String       @default("pending")
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  portalUser     User?        @relation("PortalAccount")
+  quotations     Quotation[]
+  proposals      Proposal[]
+  policies       Policy[]
+  claims         Claim[]
+  payments       Payment[]
+  tickets        Ticket[]
+  documents      Document[]
+
+  @@unique([organizationId, customerCode])
+  @@index([organizationId])
+}
+
+model Quotation {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  customerId     String?      @db.Uuid
+  customer       Customer?    @relation(fields: [customerId], references: [id])
+  leadId         String?      @db.Uuid
+  lead           Lead?        @relation(fields: [leadId], references: [id])
+  agentId        String       @db.Uuid
+  agent          User         @relation("QuotationAgent", fields: [agentId], references: [id])
+  teamId         String?      @db.Uuid
+  insurerName    String
+  productName    String
+  premiumPaise   Int
+  status         String       @default("sent")
+  createdAt      DateTime     @default(now())
+  proposals      Proposal[]
+
+  @@index([organizationId])
+  @@index([agentId])
+}
+
+model Proposal {
+  id             String         @id @default(uuid()) @db.Uuid
+  organizationId String         @db.Uuid
+  organization   Organization   @relation(fields: [organizationId], references: [id])
+  quotationId    String?        @db.Uuid
+  quotation      Quotation?     @relation(fields: [quotationId], references: [id])
+  customerId     String         @db.Uuid
+  customer       Customer       @relation(fields: [customerId], references: [id])
+  agentId        String         @db.Uuid
+  agent          User           @relation("ProposalAgent", fields: [agentId], references: [id])
+  assignedToId   String?        @db.Uuid
+  assignedTo     User?          @relation("ProposalAssignee", fields: [assignedToId], references: [id])
+  teamId         String?        @db.Uuid
+  status         ProposalStatus @default(submitted)
+  insurerName    String
+  productName    String
+  notes          String?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  policy         Policy?
+
+  @@index([organizationId, status])
+}
+
+model Policy {
+  id              String       @id @default(uuid()) @db.Uuid
+  organizationId  String       @db.Uuid
+  organization    Organization @relation(fields: [organizationId], references: [id])
+  proposalId      String?      @unique @db.Uuid
+  proposal        Proposal?    @relation(fields: [proposalId], references: [id])
+  customerId      String       @db.Uuid
+  customer        Customer     @relation(fields: [customerId], references: [id])
+  agentId         String       @db.Uuid
+  agent           User         @relation("PolicyAgent", fields: [agentId], references: [id])
+  teamId          String?      @db.Uuid
+  team            Team?        @relation(fields: [teamId], references: [id])
+  policyNumber    String
+  insurerName     String
+  productName     String
+  premiumPaise    Int
+  sumInsuredPaise Int?
+  startDate       DateTime
+  endDate         DateTime
+  status          PolicyStatus @default(active)
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+  claims          Claim[]
+  payments        Payment[]
+  commissions     Commission[]
+  documents       Document[]
+  tickets         Ticket[]
+
+  @@unique([organizationId, policyNumber])
+  @@index([agentId])
+  @@index([endDate])
+}
+
+model Claim {
+  id                 String       @id @default(uuid()) @db.Uuid
+  organizationId     String       @db.Uuid
+  organization       Organization @relation(fields: [organizationId], references: [id])
+  policyId           String       @db.Uuid
+  policy             Policy       @relation(fields: [policyId], references: [id])
+  customerId         String       @db.Uuid
+  customer           Customer     @relation(fields: [customerId], references: [id])
+  agentId            String?      @db.Uuid
+  agent              User?        @relation("ClaimAgent", fields: [agentId], references: [id])
+  assignedOfficerId  String?      @db.Uuid
+  assignedOfficer    User?        @relation("ClaimOfficer", fields: [assignedOfficerId], references: [id])
+  teamId             String?      @db.Uuid
+  claimNumber        String
+  status             ClaimStatus  @default(initiated)
+  settlementPaise    Int?
+  rejectionReason    String?
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+  documents          Document[]
+
+  @@unique([organizationId, claimNumber])
+  @@index([organizationId, status])
+  @@index([assignedOfficerId])
+}
+
+model Payment {
+  id             String        @id @default(uuid()) @db.Uuid
+  organizationId String        @db.Uuid
+  organization   Organization  @relation(fields: [organizationId], references: [id])
+  policyId       String        @db.Uuid
+  policy         Policy        @relation(fields: [policyId], references: [id])
+  customerId     String        @db.Uuid
+  customer       Customer      @relation(fields: [customerId], references: [id])
+  agentId        String?       @db.Uuid
+  agent          User?         @relation("PaymentAgent", fields: [agentId], references: [id])
+  teamId         String?       @db.Uuid
+  kind           PaymentKind
+  status         PaymentStatus @default(pending)
+  amountPaise    Int
+  reference      String?
+  failureReason  String?
+  paidAt         DateTime?
+  reconciledAt   DateTime?
+  createdAt      DateTime      @default(now())
+
+  @@index([organizationId, status, kind])
+  @@index([agentId])
+}
+
+model Commission {
+  id             String           @id @default(uuid()) @db.Uuid
+  organizationId String           @db.Uuid
+  organization   Organization     @relation(fields: [organizationId], references: [id])
+  policyId       String           @db.Uuid
+  policy         Policy           @relation(fields: [policyId], references: [id])
+  agentId        String           @db.Uuid
+  agent          User             @relation("CommissionAgent", fields: [agentId], references: [id])
+  teamId         String?          @db.Uuid
+  amountPaise    Int
+  status         CommissionStatus @default(eligible)
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  @@index([organizationId, status])
+  @@index([agentId])
+}
+
+model Ticket {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  customerId     String       @db.Uuid
+  customer       Customer     @relation(fields: [customerId], references: [id])
+  policyId       String?      @db.Uuid
+  policy         Policy?      @relation(fields: [policyId], references: [id])
+  openedById     String?      @db.Uuid
+  openedBy       User?        @relation("TicketOpener", fields: [openedById], references: [id])
+  assigneeId     String?      @db.Uuid
+  assignee       User?        @relation("TicketAssignee", fields: [assigneeId], references: [id])
+  agentId        String?      @db.Uuid
+  agent          User?        @relation("TicketAgent", fields: [agentId], references: [id])
+  teamId         String?      @db.Uuid
+  department     String
+  subject        String
+  description    String
+  status         TicketStatus @default(open)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@index([organizationId, status])
+}
+
+model Document {
+  id             String        @id @default(uuid()) @db.Uuid
+  organizationId String        @db.Uuid
+  organization   Organization  @relation(fields: [organizationId], references: [id])
+  customerId     String?       @db.Uuid
+  customer       Customer?     @relation(fields: [customerId], references: [id])
+  policyId       String?       @db.Uuid
+  policy         Policy?       @relation(fields: [policyId], references: [id])
+  claimId        String?       @db.Uuid
+  claim          Claim?        @relation(fields: [claimId], references: [id])
+  kind           DocumentKind
+  fileName       String
+  storageKey     String
+  createdAt      DateTime      @default(now())
+
+  @@index([organizationId])
+}
+
+model SalesTarget {
+  id                 String       @id @default(uuid()) @db.Uuid
+  organizationId     String       @db.Uuid
+  organization       Organization @relation(fields: [organizationId], references: [id])
+  teamId             String       @db.Uuid
+  team               Team         @relation(fields: [teamId], references: [id])
+  periodStart        DateTime
+  targetPremiumPaise Int
+
+  @@unique([teamId, periodStart])
+}
